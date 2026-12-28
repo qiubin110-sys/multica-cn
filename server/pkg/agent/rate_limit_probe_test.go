@@ -136,6 +136,31 @@ func TestParseGrokUsageStdout(t *testing.T) {
 	if snap.Windows[0].Kind != RateLimitWindowWeekly || *snap.Windows[0].UsedPercent != 64 {
 		t.Fatalf("window = %+v", snap.Windows[0])
 	}
+	// The authenticated usage check routinely takes 9-14s on some machines;
+	// the timeout must leave headroom above that.
+	if grokUsageTimeout < 20*time.Second {
+		t.Fatalf("grokUsageTimeout = %v, want >= 20s", grokUsageTimeout)
+	}
+	// Cover the current official output envelope (Free + pay-as-you-go),
+	// which the CLI pretty-prints across multiple lines (with optional log noise).
+	snap, err = parseGrokUsageStdout([]byte("INFO checking quota\n"+`{
+  "status": "ok",
+  "plan": "Free",
+  "period": "weekly",
+  "usedPercent": 100.0,
+  "resetsAt": "2026-12-29T13:06:52Z",
+  "payAsYouGo": {
+    "mode": "unlimited",
+    "usedCents": 0
+  },
+  "partialFailure": null
+}`), now)
+	if err != nil || snap == nil || snap.PlanType != "Free" || len(snap.Windows) != 1 {
+		t.Fatalf("official Free snapshot = (%+v, %v)", snap, err)
+	}
+	if *snap.Windows[0].UsedPercent != 100 || snap.Windows[0].ResetsAt == nil {
+		t.Fatalf("official Free window = %+v", snap.Windows[0])
+	}
 }
 
 func TestSemverAtLeast(t *testing.T) {

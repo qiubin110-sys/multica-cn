@@ -52,7 +52,9 @@ const (
 	codexRPCProbeTimeout       = 10 * time.Second
 	antigravityVersionTimeout  = 5 * time.Second
 	antigravityUsageTimeout    = 25 * time.Second
-	grokUsageTimeout           = 8 * time.Second
+	// grok usage may run an authenticated network check that takes 9-14s on
+	// some machines; 8s killed the probe before it could answer.
+	grokUsageTimeout = 25 * time.Second
 )
 
 var rateLimitProbeProviders = map[string]bool{
@@ -599,13 +601,16 @@ type grokCLIUsageResponse struct {
 }
 
 func parseGrokUsageStdout(stdout []byte, now time.Time) (*RateLimitSnapshot, error) {
-	for _, rawLine := range bytes.Split(stdout, []byte("\n")) {
-		line := bytes.TrimSpace(rawLine)
-		if len(line) == 0 || line[0] != '{' {
+	// The official CLI pretty-prints this JSON across multiple lines (and may
+	// emit log lines around it), so scan for a decodable JSON object rather than
+	// assuming the whole response sits on one line.
+	for i := 0; i < len(stdout); i++ {
+		if stdout[i] != '{' {
 			continue
 		}
+		dec := json.NewDecoder(bytes.NewReader(stdout[i:]))
 		var resp grokCLIUsageResponse
-		if err := json.Unmarshal(line, &resp); err != nil || resp.Status != "ok" || resp.UsedPercent == nil {
+		if err := dec.Decode(&resp); err != nil || resp.Status != "ok" || resp.UsedPercent == nil {
 			continue
 		}
 		pct := clampPercent(*resp.UsedPercent)
