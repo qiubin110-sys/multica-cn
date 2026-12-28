@@ -27,7 +27,7 @@ func isFailedOrCancelledTaskStatus(status string) bool {
 // be delivered to this task. Once a task is running/terminal (or already has a
 // DeliveredCommentIds receipt), any planned input missing from
 // DeliveredCommentIds was NOT delivered to this task.
-func taskUsesPlannedCoverage(t db.AgentTaskQueue) bool {
+func taskUsesPlannedCoverage(t db.ListIssueHandoffTasksRow) bool {
 	if t.Status == "queued" {
 		return true
 	}
@@ -92,7 +92,7 @@ func (s commentStamp) isAtOrAfterTime(ts string) bool {
 }
 
 type handoffTaskLink struct {
-	task        db.AgentTaskQueue
+	task        db.ListIssueHandoffTasksRow
 	kind        string // "trigger" | "delivered" | "coalesced" | "excluded" | "steer"
 	status      string // for "steer": "pending" | "delivering" | "delivered" | "failed"
 	deliveredAt string // for "steer" with status=="delivered"
@@ -126,7 +126,7 @@ type handoffTaskLink struct {
 // `handoff_foldable: false`.
 func annotateTimelineHandoffFoldable(
 	entries []TimelineEntry,
-	tasks []db.AgentTaskQueue,
+	tasks []db.ListIssueHandoffTasksRow,
 	settledCommentID string,
 ) {
 	// Entries may be ascending or descending; evaluate in chronological order.
@@ -140,7 +140,7 @@ func annotateTimelineHandoffFoldable(
 		}
 	}
 
-	taskByID := make(map[string]db.AgentTaskQueue, len(tasks))
+	taskByID := make(map[string]db.ListIssueHandoffTasksRow, len(tasks))
 	linksByComment := make(map[string][]handoffTaskLink)
 	for _, t := range tasks {
 		tid := uuidToString(t.ID)
