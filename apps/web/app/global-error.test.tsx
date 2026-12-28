@@ -6,7 +6,7 @@ import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LOCALE_COOKIE } from "@multica/core/i18n";
 import { resolveEmergencyLocale } from "./emergency-locale";
-import GlobalError from "./global-error";
+import GlobalError, { isChunkLoadError } from "./global-error";
 
 vi.mock("@multica/core/analytics", () => ({
   captureException: vi.fn(),
@@ -52,6 +52,23 @@ afterEach(async () => {
   document.cookie = `${LOCALE_COOKIE}=;path=/;max-age=0`;
   setBrowserLanguages(["en-US"]);
   resetDocument();
+});
+
+describe("isChunkLoadError", () => {
+  it.each([
+    "ChunkLoadError",
+    "Failed to load chunk /_next/static/chunks/3goh_72v6wyfb.js from module 666076",
+    "Loading chunk 123 failed.",
+    "Failed to fetch dynamically imported module: http://localhost:3000/_next/static/chunks/x.js",
+    "Importing a module script failed.",
+  ])("recognizes stale deployment chunk failure: %s", (message) => {
+    expect(isChunkLoadError(new Error(message))).toBe(true);
+  });
+
+  it("does not treat ordinary render errors as chunk failures", () => {
+    expect(isChunkLoadError(new Error("boom"))).toBe(false);
+    expect(isChunkLoadError("Cannot read properties of undefined")).toBe(false);
+  });
 });
 
 describe("resolveEmergencyLocale", () => {
