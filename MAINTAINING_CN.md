@@ -22,7 +22,7 @@
   - 每天 19:17（Asia/Shanghai）运行。
   - 检查上游新 Release；有新版时创建/更新 `upstream-sync` 提醒 Issue。
   - 自动归集最近 24 小时的 Issue 和评论，更新 `[反馈归集] Multica CN 每日待处理`，并给无标签 Issue 补 `needs-triage`。
-  - 上游贡献板块只初筛 `open` 且他人最新回复晚于我们最新回复的 Issue / PR，保留作者回复原文；每日 20:05 本地维护任务再补全“我的理解 / 所需动作”，并剔除仅通知、已解决、无需回复项。
+  - 上游贡献板块只初筛 `open` 且他人最新回复晚于我们最新回复的 Issue / PR，只列编号和标题，不展示英文原文；每日 20:05 本地维护任务用中文写明“需要你做什么 / 我的理解”，并剔除仅通知、已解决、无需回复项。
 - **CN Weekly Maintenance**（`.github/workflows/cn-weekly-maintenance.yml`）
   - 每周一 19:37（Asia/Shanghai）运行。
   - 创建 `[每周维护] 上游同步与反馈处理 (YYYY-MM-DD)` 任务 Issue，列出上游新提交和待处理反馈。
