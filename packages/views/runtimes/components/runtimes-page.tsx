@@ -122,8 +122,8 @@ export interface RuntimesPageProps {
   bootstrapping?: boolean;
 }
 
-type StatusFilter = "all" | "online" | "offline";
-const STATUS_FILTERS: StatusFilter[] = ["all", "online", "offline"];
+type StatusFilter = "all" | "online" | "idle" | "offline";
+const STATUS_FILTERS: StatusFilter[] = ["all", "online", "idle", "offline"];
 
 const COMING_SOON_SERVICES = [
   { provider: "cursor", name: "Cursor Cloud Agents", vendor: "Cursor" },
@@ -288,17 +288,24 @@ export function RuntimesPage({
   const localMachine = machineList.find((machine) => machine.isCurrent);
 
   const filtering = statusFilter !== "all";
+  const matchesHealth = (health: RuntimeMachine["health"]) => {
+    if (statusFilter === "all") return true;
+    if (statusFilter === "online") return health === "online";
+    if (statusFilter === "idle") return health === "idle";
+    return health !== "online" && health !== "idle";
+  };
   const matchesStatus = (online: boolean) =>
-    statusFilter === "all" || (statusFilter === "online") === online;
+    statusFilter === "all" ||
+    (statusFilter === "online" && online) ||
+    (statusFilter === "offline" && !online);
 
   const visibleMachines = machineList.filter((machine) =>
-    matchesStatus(machine.health === "online"),
+    matchesHealth(machine.health),
   );
   const qoderConfigured = qoder?.configured === true;
   const showQoderRow =
     qoder !== null &&
-    (statusFilter === "all" ||
-      (qoderConfigured && matchesStatus(qoderIsOnline(qoder))));
+    (statusFilter === "all" || (qoderConfigured && matchesStatus(qoderIsOnline(qoder))));
   const visibleComingSoon = statusFilter === "all" ? COMING_SOON_SERVICES : [];
   const showThisComputerRow =
     !filtering && !isDesktop && machineList.length === 0;
@@ -324,15 +331,20 @@ export function RuntimesPage({
   const onlineCount =
     machineList.filter((machine) => machine.health === "online").length +
     (qoder && qoderIsOnline(qoder) ? 1 : 0);
+  const idleCount = machineList.filter(
+    (machine) => machine.health === "idle",
+  ).length;
   const statusCounts: Record<StatusFilter, number> = {
     all: totalCount,
     online: onlineCount,
-    offline: totalCount - onlineCount,
+    idle: idleCount,
+    offline: totalCount - onlineCount - idleCount,
   };
 
   const scopeLabels: Record<StatusFilter, string> = {
     all: t(($) => $.page.filters.all),
     online: t(($) => $.page.filters.online),
+    idle: t(($) => $.health.idle.label),
     offline: t(($) => $.page.filters.offline),
   };
 
@@ -926,12 +938,14 @@ function RuntimeStatusCell({
         );
       }
       const online = machine.health === "online";
+      const showLastSeen =
+        machine.health !== "online" && machine.health !== "idle" && machine.lastSeenAt;
       return (
         <>
           <HealthIcon health={machine.health} />
           <span className={cn("truncate", online && "text-foreground")}>
             {healthLabel(machine.health)}
-            {!online && machine.lastSeenAt ? ` · ${timeAgo(machine.lastSeenAt)}` : ""}
+            {showLastSeen ? ` · ${timeAgo(machine.lastSeenAt!)}` : ""}
           </span>
         </>
       );

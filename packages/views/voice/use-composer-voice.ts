@@ -8,6 +8,7 @@ import {
 } from "@multica/core/voice";
 import { useVoiceModels } from "./engine";
 import { voiceInputSupported } from "./recorder";
+import { useWebVoice, type WebVoiceState } from "./use-web-voice";
 
 export interface ComposerVoiceOptions {
   /** Insert the transcript into the editor; false while it is not mounted. */
@@ -31,6 +32,8 @@ export interface ComposerVoice {
   id: string;
   /** Show the mic: voice input is on, and this app has a speech engine and can record. */
   available: boolean;
+  /** Web-only fallback for browsers without the Desktop local voice engine. */
+  web?: WebVoiceState;
   /** The session, when this composer owns it. */
   session: VoiceState | null;
   /** Another composer is recording or transcribing. */
@@ -93,6 +96,7 @@ export function useComposerVoice({
   }, [listening, id, scope]);
 
   const state = useVoiceState();
+  const web = useWebVoice({ insert, scope, hidden, disabled });
   const session = listening && state.targetId === id ? state : null;
   const live =
     session?.phase === "requesting" ||
@@ -101,6 +105,7 @@ export function useComposerVoice({
   return {
     id,
     available,
+    web,
     session,
     busyElsewhere:
       state.targetId !== null && state.targetId !== id && state.phase !== "error" && state.phase !== "setup",

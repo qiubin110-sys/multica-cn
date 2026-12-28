@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE, useAppearanceStore } from "@multica/core/appearance";
 import type { ComposerVoice } from "./use-composer-voice";
-import { VoiceHud } from "./voice-ui";
+import { VoiceHud, VoiceMicButton } from "./voice-ui";
 
 type HudPhase = "requesting" | "recording" | "transcribing";
 
@@ -40,6 +40,38 @@ function hud(phase: HudPhase): ComposerVoice {
 afterEach(() => {
   cleanup();
   useAppearanceStore.setState({ ...DEFAULT_APPEARANCE });
+});
+
+describe("VoiceMicButton web fallback", () => {
+  it("renders the mic when the Desktop engine is absent but local web voice is ready", () => {
+    const toggle = vi.fn();
+    const voice: ComposerVoice = {
+      id: "composer",
+      available: false,
+      web: {
+        available: true,
+        active: false,
+        busy: false,
+        notice: "no_speech",
+        disabled: false,
+        toggle,
+      },
+      session: null,
+      busyElsewhere: false,
+      showStrip: false,
+      showHud: false,
+      holding: false,
+      showSetup: false,
+      canSubmit: false,
+      onFocusCapture: () => {},
+      rootRef: () => {},
+    };
+    render(<VoiceMicButton voice={voice} />);
+    const button = screen.getByRole("button");
+    expect(button).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(button);
+    expect(toggle).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("VoiceHud", () => {

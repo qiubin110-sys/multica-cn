@@ -161,6 +161,8 @@ func localSkillRootsForProvider(provider string) ([]localSkillRoot, bool, error)
 			// https://www.codebuddy.ai/docs/cli/skills ("User-level Skills:
 			// ~/.codebuddy/skills/").
 			providerRoot = filepath.Join(home, ".codebuddy", "skills")
+		case "workbuddy":
+			providerRoot = filepath.Join(home, ".workbuddy", "skills")
 		case "codex":
 			codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME"))
 			if codexHome == "" {

@@ -18,6 +18,8 @@ export type {
   ClientUsageRequest,
   RecentDesktopClient,
   RecentDesktopClientsResponse,
+  LocalVPNSettings,
+  LocalVPNStatus,
 } from "./client";
 export { parseWithFallback, setSchemaLogger } from "./schema";
 export type { ProjectChatActivity } from "./schemas";

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -285,7 +286,7 @@ func TestClient_ListWorkspacesUsesDaemonEndpointAndETag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second ListWorkspaces: %v", err)
 	}
-	if len(first) != 1 || len(second) != 1 || second[0] != first[0] {
+	if len(first) != 1 || len(second) != 1 || !reflect.DeepEqual(second[0], first[0]) {
 		t.Fatalf("cached workspaces mismatch: first=%+v second=%+v", first, second)
 	}
 }

@@ -12,6 +12,7 @@ var managedMcpSupport = map[string]bool{
 	"claude":      true,
 	"codearts":    true,
 	"codebuddy":   true,
+	"workbuddy":   true, // WorkBuddy uses the CodeBuddy stream-json backend
 	"codex":       true,
 	"cursor":      true,
 	"devin":       true,
@@ -41,6 +42,7 @@ var managedMcpSupport = map[string]bool{
 	"muse":     false, // has no MCP channel; the set is dropped
 	"museapp":  false, // remote worker; the set is dropped
 	"zeroclaw": false, // its ACP server never reads params.mcpServers
+	"doubao":   false, // doubao acp serve advertises empty mcpCapabilities; managed MCP set is dropped
 }
 
 // LoadsManagedMcp reports whether a run of agentType, launched with cfg and

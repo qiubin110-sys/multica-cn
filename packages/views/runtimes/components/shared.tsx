@@ -59,6 +59,7 @@ const HEALTH_VISUAL: Record<
   { dot: string; badgeVariant: BadgeProps["variant"] }
 > = {
   online: { dot: "bg-success", badgeVariant: "success" },
+  idle: { dot: "bg-muted-foreground/30", badgeVariant: "neutral" },
   recently_lost: { dot: "bg-warning", badgeVariant: "warning" },
   offline: { dot: "bg-muted-foreground/40", badgeVariant: "neutral" },
   long_offline: { dot: "bg-destructive", badgeVariant: "destructive" },
@@ -99,6 +100,7 @@ const HEALTH_ICON: Record<
   { Icon: typeof Wifi; tone: string }
 > = {
   online: { Icon: Wifi, tone: "text-success" },
+  idle: { Icon: Wifi, tone: "text-muted-foreground/50" },
   recently_lost: { Icon: WifiHigh, tone: "text-warning" },
   offline: { Icon: WifiOff, tone: "text-muted-foreground" },
   long_offline: { Icon: WifiOff, tone: "text-destructive" },
@@ -123,6 +125,7 @@ export function HealthIcon({
 // `useHealthLabel` hook below instead.
 const HEALTH_LABEL_EN: Record<RuntimeHealth, string> = {
   online: "Online",
+  idle: "No active agents",
   recently_lost: "Recently lost",
   offline: "Offline",
   long_offline: "Long offline",

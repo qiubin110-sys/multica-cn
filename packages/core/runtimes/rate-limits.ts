@@ -15,6 +15,9 @@ const RATE_LIMIT_PROVIDERS = new Set([
   "codex",
   "antigravity",
   "grok",
+  "dsh",
+  "doubao",
+  "workbuddy",
 ]);
 
 export function runtimeReportsRateLimits(provider: string): boolean {

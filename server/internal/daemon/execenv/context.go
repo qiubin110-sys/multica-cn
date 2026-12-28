@@ -359,6 +359,8 @@ func skillsDirPath(workDir, provider string) string {
 		// project-level skill directory .codebuddy/skills/, not
 		// .claude/skills/. See https://www.codebuddy.ai/docs/cli/skills.
 		return filepath.Join(workDir, ".codebuddy", "skills")
+	case "workbuddy":
+		return filepath.Join(workDir, ".workbuddy", "skills")
 	case "copilot":
 		// GitHub Copilot CLI natively discovers project-level skills from
 		// .github/skills/<name>/SKILL.md (takes precedence over user-level

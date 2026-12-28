@@ -144,6 +144,52 @@ describe("RuntimeQuotaStatus", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it("renders DeepSeek Harness with a single bar, total quota and remaining balance", async () => {
+    const myDsh = makeRuntime({
+      id: "rt-dsh",
+      name: "DeepSeek Harness (dev-box)",
+      provider: "dsh",
+    });
+    mocks.listRuntimes.mockResolvedValue([myDsh]);
+    mocks.listRuntimeRateLimits.mockResolvedValue({
+      rate_limits: {
+        "rt-dsh": {
+          plan_type: "",
+          status: "",
+          observed_at: new Date(NOW - 60_000).toISOString(),
+          windows: [
+            {
+              kind: "other",
+              label: "今日额度",
+              used_percent: 1.95,
+              window_minutes: 0,
+              status: "allowed",
+            },
+          ],
+          credits: {
+            has_credits: true,
+            unlimited: false,
+            balance: "¥10.19",
+            today_used: "¥0.20",
+            today_total: "¥10.39",
+          },
+        },
+      },
+    });
+
+    render(<RuntimeQuotaStatus wsId="ws-1" />, { wrapper: Wrapper });
+    fireEvent.click(await screen.findByRole("button", { name: "Runtime quota" }));
+
+    expect(await screen.findByText("今日额度")).toBeInTheDocument();
+    expect(screen.getByText("98% left")).toBeInTheDocument();
+    expect(screen.getByText("Total quota ¥10.39")).toBeInTheDocument();
+    expect(screen.getByText("Used ¥0.20 / remaining ¥10.19")).toBeInTheDocument();
+    expect(screen.queryByText("Current balance")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Resets/)).not.toBeInTheDocument();
+    const meters = screen.getAllByRole("meter");
+    expect(meters.map((m) => m.getAttribute("aria-valuenow"))).toEqual(["98"]);
+  });
+
   it("stays a quiet monochrome icon button with zero proactive alert text even when a bucket hits its limit", async () => {
     const myAntigravity = makeRuntime({
       id: "rt-agy",

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"math"
@@ -25,8 +26,13 @@ const (
 	maxRateLimitBodyBytes  = 32 << 10
 	maxRateLimitWindows    = 16
 	maxRateLimitString     = 64
+	maxRateLimitDetail     = 160
 	maxRateLimitPercent    = 1000
 	maxRateLimitWindowMins = 366 * 24 * 60
+	// Usage daily rows are small, but bound them so a malformed daemon report
+	// cannot grow the snapshot past the request budget.
+	maxRateLimitUsageDays  = 62
+	maxRateLimitUsageValue = 1e9
 	// rateLimitClockSkew bounds how far in the future a daemon's observation
 	// time may sit before it is pulled back to the server clock, so a fast
 	// daemon clock cannot pin a snapshot no later report can replace.
@@ -57,13 +63,76 @@ type runtimeRateLimitSnapshot struct {
 	Status     string                   `json:"status,omitempty"`
 	Windows    []runtimeRateLimitWindow `json:"windows"`
 	Credits    *runtimeRateLimitCredits `json:"credits,omitempty"`
-	ObservedAt time.Time                `json:"observed_at"`
+	Usage          *runtimeRateLimitUsage          `json:"usage,omitempty"`
+	AccountCredits *runtimeRateLimitAccountCredits `json:"account_credits,omitempty"`
+	ObservedAt     time.Time                       `json:"observed_at"`
+}
+
+type runtimeRateLimitAccountCredits struct {
+	Provider      string                           `json:"provider,omitempty"`
+	Total         float64                          `json:"total"`
+	TotalSize     float64                          `json:"total_size"`
+	Used          float64                          `json:"used"`
+	Currency      string                           `json:"currency,omitempty"`
+	Enterprise    bool                             `json:"enterprise,omitempty"`
+	Packages      []runtimeRateLimitCreditPackage  `json:"packages,omitempty"`
+	NearestExpiry *time.Time                       `json:"nearest_expiry,omitempty"`
+	UpdatedAt     time.Time                        `json:"updated_at"`
+}
+
+type runtimeRateLimitCreditPackage struct {
+	Name      string     `json:"name"`
+	Remain    float64    `json:"remain"`
+	Size      float64    `json:"size"`
+	Monthly   bool       `json:"monthly,omitempty"`
+	RefreshAt *time.Time `json:"refresh_at,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+func (c *runtimeRateLimitAccountCredits) normalize(now time.Time) bool {
+	if c == nil {
+		return true
+	}
+	if len(c.Provider) > maxRateLimitString || len(c.Currency) > maxRateLimitString ||
+		len(c.Packages) > 50 ||
+		!validRateLimitUsageValue(c.Total) || !validRateLimitUsageValue(c.TotalSize) ||
+		!validRateLimitUsageValue(c.Used) {
+		return false
+	}
+	for i := range c.Packages {
+		p := &c.Packages[i]
+		if len(p.Name) > 80 || !validRateLimitUsageValue(p.Remain) || !validRateLimitUsageValue(p.Size) {
+			return false
+		}
+		if p.RefreshAt != nil {
+			t := p.RefreshAt.UTC()
+			if t.After(now.Add(rateLimitClockSkew)) {
+				// Future refresh dates are legitimate; keep them as reported.
+			}
+			p.RefreshAt = &t
+		}
+		if p.ExpiresAt != nil {
+			t := p.ExpiresAt.UTC()
+			p.ExpiresAt = &t
+		}
+	}
+	if c.NearestExpiry != nil {
+		t := c.NearestExpiry.UTC()
+		c.NearestExpiry = &t
+	}
+	if c.UpdatedAt.IsZero() {
+		c.UpdatedAt = now.UTC()
+	} else {
+		c.UpdatedAt = c.UpdatedAt.UTC()
+	}
+	return true
 }
 
 type runtimeRateLimitWindow struct {
 	Kind          string     `json:"kind"`
 	Label         string     `json:"label,omitempty"`
 	UsedPercent   *float64   `json:"used_percent,omitempty"`
+	Detail        string     `json:"detail,omitempty"`
 	WindowMinutes int64      `json:"window_minutes,omitempty"`
 	ResetsAt      *time.Time `json:"resets_at,omitempty"`
 	Status        string     `json:"status,omitempty"`
@@ -73,6 +142,51 @@ type runtimeRateLimitCredits struct {
 	HasCredits bool   `json:"has_credits"`
 	Unlimited  bool   `json:"unlimited"`
 	Balance    string `json:"balance,omitempty"`
+	TodayUsed  string `json:"today_used,omitempty"`
+	TodayTotal string `json:"today_total,omitempty"`
+}
+
+type runtimeRateLimitUsage struct {
+	Unit     string                     `json:"unit"`
+	Days     int                        `json:"days"`
+	Total    float64                    `json:"total"`
+	Deducted float64                    `json:"deducted"`
+	Exempted float64                    `json:"exempted"`
+	Daily    []runtimeRateLimitUsageDay `json:"daily"`
+}
+
+type runtimeRateLimitUsageDay struct {
+	Date     string  `json:"date"`
+	Total    float64 `json:"total"`
+	Deducted float64 `json:"deducted"`
+	Exempted float64 `json:"exempted"`
+}
+
+func validRateLimitUsageValue(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= maxRateLimitUsageValue
+}
+
+func (u *runtimeRateLimitUsage) normalize() bool {
+	if u == nil {
+		return true
+	}
+	if len(u.Unit) == 0 || len(u.Unit) > maxRateLimitString ||
+		u.Days <= 0 || u.Days > maxRateLimitUsageDays ||
+		len(u.Daily) == 0 || len(u.Daily) > maxRateLimitUsageDays ||
+		!validRateLimitUsageValue(u.Total) ||
+		!validRateLimitUsageValue(u.Deducted) ||
+		!validRateLimitUsageValue(u.Exempted) {
+		return false
+	}
+	for _, d := range u.Daily {
+		if _, err := time.Parse("2006-01-02", d.Date); err != nil ||
+			!validRateLimitUsageValue(d.Total) ||
+			!validRateLimitUsageValue(d.Deducted) ||
+			!validRateLimitUsageValue(d.Exempted) {
+			return false
+		}
+	}
+	return true
 }
 
 // normalize validates a daemon report in place. Windows of a kind this server
@@ -85,8 +199,20 @@ func (s *runtimeRateLimitSnapshot) normalize(now time.Time) bool {
 	if len(s.PlanType) > maxRateLimitString || !rateLimitStatuses[s.Status] {
 		return false
 	}
-	if s.Credits != nil && len(s.Credits.Balance) > maxRateLimitString {
+	if s.Credits != nil && (len(s.Credits.Balance) > maxRateLimitString ||
+		len(s.Credits.TodayUsed) > maxRateLimitString ||
+		len(s.Credits.TodayTotal) > maxRateLimitString) {
 		return false
+	}
+	if s.Usage != nil && !s.Usage.normalize() {
+		// The usage block is additive metadata; a malformed block must not
+		// discard a valid points-balance snapshot that older readers use.
+		s.Usage = nil
+	}
+	if s.AccountCredits != nil && !s.AccountCredits.normalize(now) {
+		// Same additive contract as Usage: malformed package metadata must not
+		// throw away the points-balance windows above.
+		s.AccountCredits = nil
 	}
 	if s.ObservedAt.After(now.Add(rateLimitClockSkew)) {
 		s.ObservedAt = now
@@ -97,7 +223,8 @@ func (s *runtimeRateLimitSnapshot) normalize(now time.Time) bool {
 		if !rateLimitWindowKinds[w.Kind] {
 			continue
 		}
-		if !rateLimitStatuses[w.Status] || w.WindowMinutes < 0 || w.WindowMinutes > maxRateLimitWindowMins || len(w.Label) > maxRateLimitString {
+		if !rateLimitStatuses[w.Status] || w.WindowMinutes < 0 || w.WindowMinutes > maxRateLimitWindowMins ||
+			len(w.Label) > maxRateLimitString || len(w.Detail) > maxRateLimitDetail {
 			return false
 		}
 		if w.UsedPercent != nil {
@@ -160,6 +287,36 @@ func (h *Handler) publishRuntimeRateLimitsUpdated(rt db.AgentRuntime) {
 	for _, recipient := range rt.SharedWith {
 		send(recipient)
 	}
+}
+
+// runtimeRateLimitsVisible reports whether a runtime's stored balance/quota
+// snapshot should be exposed. DeepSeek Harness is pay-as-you-go: its balance
+// only belongs in the UI once at least one active user agent uses that
+// runtime, matching "add the DeepSeek agent to see its balance".
+//
+// For every other provider, a runtime that has bound user agents but whose
+// agents are all archived is hidden as well: archiving an agent removes it
+// from the runtime quota bar even though the host daemon still reports the
+// underlying CLI runtime as online. A runtime with no bound agents keeps its
+// existing behavior so pre-setup runtimes can still be inspected.
+func (h *Handler) runtimeRateLimitsVisible(ctx context.Context, rt db.AgentRuntime) bool {
+	active, err := h.Queries.ListActiveAgentsByRuntime(ctx, rt.ID)
+	if err != nil {
+		slog.Warn("load active agents for runtime balance gate failed", "runtime_id", uuidToString(rt.ID), "error", err)
+		return false
+	}
+	if rt.Provider == "dsh" {
+		return len(active) > 0
+	}
+	if len(active) > 0 {
+		return true
+	}
+	all, err := h.Queries.ListUserAgentIDsByRuntime(ctx, rt.ID)
+	if err != nil {
+		slog.Warn("load bound agents for runtime balance gate failed", "runtime_id", uuidToString(rt.ID), "error", err)
+		return false
+	}
+	return len(all) == 0
 }
 
 func (h *Handler) storeRuntimeRateLimits(w http.ResponseWriter, r *http.Request, rt db.AgentRuntime, logAttrKey, logAttrVal string) {
@@ -263,7 +420,7 @@ func (h *Handler) ListRuntimeRateLimits(w http.ResponseWriter, r *http.Request) 
 	}
 	allowed := make(map[string]struct{}, len(runtimes))
 	for _, rt := range runtimes {
-		if h.canUseRuntimeForAgent(r, member, rt) {
+		if h.canUseRuntimeForAgent(r, member, rt) && h.runtimeRateLimitsVisible(r.Context(), rt) {
 			allowed[uuidToString(rt.ID)] = struct{}{}
 		}
 	}
@@ -297,6 +454,10 @@ func (h *Handler) ListRuntimeRateLimits(w http.ResponseWriter, r *http.Request) 
 func (h *Handler) GetRuntimeRateLimits(w http.ResponseWriter, r *http.Request) {
 	rt, _, ok := h.requireRuntimeReadAccess(w, r, obsmetrics.RuntimeLookupSourceRuntimeAPI, chi.URLParam(r, "runtimeId"))
 	if !ok {
+		return
+	}
+	if !h.runtimeRateLimitsVisible(r.Context(), rt) {
+		writeJSON(w, http.StatusOK, map[string]any{"rate_limits": nil})
 		return
 	}
 	row, err := h.Queries.GetRuntimeRateLimit(r.Context(), rt.ID)

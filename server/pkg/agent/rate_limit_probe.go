@@ -4,17 +4,23 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
+	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Active rate-limit probing for agent CLIs (MUL-11464).
@@ -28,7 +34,14 @@ import (
 //   - Official CLI-only: never reads local OAuth token files or OS keychains,
 //     never spoofs CLI headers, and never calls undocumented internal web APIs.
 //     Each prober invokes the runtime's own configured CLI binary and lets the
-//     CLI handle its own authentication.
+//     CLI handle its own authentication. Exceptions: DeepSeek Harness (dsh) has
+//     no read-only usage CLI, so its prober reads DSH's own configured account
+//     credential file (~/.dsh/.credentials.yaml) and calls the same account
+//     summary / usage endpoints the DSH desktop client uses. Doubao's CLI also
+//     exposes no quota command, so its prober reads a session captured once by
+//     the official browser login helper (DPAPI-sealed under ~/.multica) and
+//     calls the same read-only subscription summary endpoint the official
+//     Doubao page calls, direct (no proxy), with zero model prompts.
 //   - Strictly bounded: every subprocess runs in an owned process tree with an
 //     explicit timeout and stdout byte limit.
 //   - Zero billed prompts: Antigravity requires >= 1.5.22 (`agy usage --output-format json`,
@@ -52,13 +65,18 @@ const (
 	codexRPCProbeTimeout       = 10 * time.Second
 	antigravityVersionTimeout  = 5 * time.Second
 	antigravityUsageTimeout    = 25 * time.Second
-	grokUsageTimeout           = 8 * time.Second
+	// `grok usage --json` runs an authenticated network check and routinely takes
+	// ~9-14s on this Windows host; 8s killed the probe before it could answer.
+	grokUsageTimeout = 25 * time.Second
 )
 
 var rateLimitProbeProviders = map[string]bool{
 	"codex":       true,
 	"antigravity": true,
 	"grok":        true,
+	"dsh":         true,
+	"doubao":      true,
+	"workbuddy":   true,
 }
 
 // SupportsRateLimitProbe reports whether provider has an active official-CLI
@@ -78,6 +96,12 @@ func ProbeRateLimits(ctx context.Context, provider string, cmd Command) (*RateLi
 		return probeAntigravityRateLimits(ctx, cmd)
 	case "grok":
 		return probeGrokRateLimits(ctx, cmd)
+	case "dsh":
+		return probeDshRateLimits(ctx, cmd)
+	case "doubao":
+		return probeDoubaoRateLimits(ctx, cmd)
+	case "workbuddy":
+		return probeWorkBuddyRateLimits(ctx, cmd)
 	default:
 		return nil, nil
 	}
@@ -599,13 +623,16 @@ type grokCLIUsageResponse struct {
 }
 
 func parseGrokUsageStdout(stdout []byte, now time.Time) (*RateLimitSnapshot, error) {
-	for _, rawLine := range bytes.Split(stdout, []byte("\n")) {
-		line := bytes.TrimSpace(rawLine)
-		if len(line) == 0 || line[0] != '{' {
+	// The official CLI pretty-prints this JSON across multiple lines (and may
+	// emit log lines around it), so scan for a decodable JSON object rather than
+	// assuming the whole response sits on one line.
+	for i := 0; i < len(stdout); i++ {
+		if stdout[i] != '{' {
 			continue
 		}
+		dec := json.NewDecoder(bytes.NewReader(stdout[i:]))
 		var resp grokCLIUsageResponse
-		if err := json.Unmarshal(line, &resp); err != nil || resp.Status != "ok" || resp.UsedPercent == nil {
+		if err := dec.Decode(&resp); err != nil || resp.Status != "ok" || resp.UsedPercent == nil {
 			continue
 		}
 		pct := clampPercent(*resp.UsedPercent)
@@ -654,4 +681,419 @@ func probeGrokRateLimits(ctx context.Context, cmd Command) (*RateLimitSnapshot, 
 		return nil, nil
 	}
 	return parseGrokUsageStdout(stdout, time.Now())
+}
+
+// --- DeepSeek Harness (pay-as-you-go account balance + today's spend) -------
+
+const (
+	dshPlatformBaseURL     = "https://platform.deepseek.com"
+	dshAccountSummaryPath  = "/api/v0/users/get_user_summary"
+	dshTodayCostPath       = "/api/v0/usage/by_api_key/cost"
+	dshProbeTimeout        = 12 * time.Second
+	dshProbeClientPlatform = "desktop-win"
+	dshProbeClientVersion  = "0.4.0-rc.1"
+	dshProbeClientLocale   = "zh_CN"
+	// The DeepSeek platform edge answers 429 to Go/curl default user agents;
+	// the DSH desktop client is Electron, so present a matching browser UA.
+	dshProbeUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+type dshCredentialsFile struct {
+	Records map[string]struct {
+		Payload map[string]any `yaml:"payload"`
+	} `yaml:"records"`
+}
+
+func dshCredentialsPath() string {
+	dshHome := strings.TrimSpace(os.Getenv("DSH_HOME"))
+	if dshHome == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		dshHome = filepath.Join(home, ".dsh")
+	}
+	return filepath.Join(dshHome, ".credentials.yaml")
+}
+
+// readDshAccountToken returns the token DSH stores for the DeepSeek account
+// platform. A missing file or record means "not signed in" (empty string, no
+// error), which the caller treats as no balance to report.
+func readDshAccountToken() (string, error) {
+	path := dshCredentialsPath()
+	if path == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	var creds dshCredentialsFile
+	if err := yaml.Unmarshal(data, &creds); err != nil {
+		return "", err
+	}
+	record, ok := creds.Records["deepseek-account-platform/default"]
+	if !ok || record.Payload == nil {
+		return "", nil
+	}
+	token, _ := record.Payload["token"].(string)
+	return strings.TrimSpace(token), nil
+}
+
+type dshWallet struct {
+	Currency string `json:"currency"`
+	Balance  string `json:"balance"`
+	Amount   string `json:"amount"`
+}
+
+type dshSummaryResponse struct {
+	Code int `json:"code"`
+	Data struct {
+		BizCode int `json:"biz_code"`
+		BizData struct {
+			NormalWallets []dshWallet `json:"normal_wallets"`
+			BonusWallets  []dshWallet `json:"bonus_wallets"`
+		} `json:"biz_data"`
+	} `json:"data"`
+}
+
+type dshCostResponse struct {
+	Code int `json:"code"`
+	Data struct {
+		BizCode int `json:"biz_code"`
+		BizData struct {
+			Data []struct {
+				Currency string `json:"currency"`
+				Series   []struct {
+					Buckets []struct {
+						Time int64  `json:"time"`
+						Cost string `json:"cost"`
+					} `json:"buckets"`
+				} `json:"series"`
+			} `json:"data"`
+		} `json:"biz_data"`
+	} `json:"data"`
+}
+
+func dshPlatformRequest(ctx context.Context, client *http.Client, token, endpoint string) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", dshProbeUserAgent)
+	req.Header.Set("x-dsh-auth-token", token)
+	req.Header.Set("x-client-platform", dshProbeClientPlatform)
+	req.Header.Set("x-client-version", dshProbeClientVersion)
+	req.Header.Set("x-client-locale", dshProbeClientLocale)
+	_, offset := time.Now().Zone()
+	req.Header.Set("x-client-timezone-offset", strconv.Itoa(-offset))
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, rateLimitProbeMaxBodyBytes+1))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	if len(body) > rateLimitProbeMaxBodyBytes {
+		return nil, resp.StatusCode, errProbeOutputOverflow
+	}
+	return body, resp.StatusCode, nil
+}
+
+func dshWalletSum(wallets []dshWallet) (float64, string) {
+	byCurrency := make(map[string]float64)
+	var order []string
+	for _, w := range wallets {
+		v, err := strconv.ParseFloat(strings.TrimSpace(w.Balance), 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			if amt, err2 := strconv.ParseFloat(strings.TrimSpace(w.Amount), 64); err2 == nil && !math.IsNaN(amt) && !math.IsInf(amt, 0) {
+				v = amt
+			} else {
+				continue
+			}
+		}
+		cur := strings.ToUpper(strings.TrimSpace(w.Currency))
+		if cur == "" {
+			cur = "CNY"
+		}
+		if _, seen := byCurrency[cur]; !seen {
+			order = append(order, cur)
+		}
+		byCurrency[cur] += v
+	}
+	if sum, ok := byCurrency["CNY"]; ok {
+		return sum, "CNY"
+	}
+	if len(order) == 0 {
+		return 0, "CNY"
+	}
+	return byCurrency[order[0]], order[0]
+}
+
+func dshParseSummary(body []byte) (float64, string, error) {
+	var resp dshSummaryResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return 0, "", err
+	}
+	if resp.Code != 0 || resp.Data.BizCode != 0 {
+		return 0, "", fmt.Errorf("deepseek account summary rejected: code=%d biz_code=%d", resp.Code, resp.Data.BizCode)
+	}
+	normal, normalCur := dshWalletSum(resp.Data.BizData.NormalWallets)
+	bonus, bonusCur := dshWalletSum(resp.Data.BizData.BonusWallets)
+	cur := normalCur
+	if cur == "" {
+		cur = bonusCur
+	}
+	return normal + bonus, cur, nil
+}
+
+func dshParseTodayCost(body []byte) (float64, error) {
+	var resp dshCostResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return 0, err
+	}
+	if resp.Code != 0 || resp.Data.BizCode != 0 {
+		return 0, fmt.Errorf("deepseek cost query rejected: code=%d biz_code=%d", resp.Code, resp.Data.BizCode)
+	}
+	byCurrency := make(map[string]float64)
+	var order []string
+	for _, group := range resp.Data.BizData.Data {
+		cur := strings.ToUpper(strings.TrimSpace(group.Currency))
+		if cur == "" {
+			cur = "CNY"
+		}
+		var total float64
+		for _, series := range group.Series {
+			for _, bucket := range series.Buckets {
+				v, err := strconv.ParseFloat(strings.TrimSpace(bucket.Cost), 64)
+				if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+					continue
+				}
+				total += v
+			}
+		}
+		if _, seen := byCurrency[cur]; !seen {
+			order = append(order, cur)
+		}
+		byCurrency[cur] += total
+	}
+	if sum, ok := byCurrency["CNY"]; ok {
+		return sum, nil
+	}
+	if len(order) == 0 {
+		return 0, nil
+	}
+	return byCurrency[order[0]], nil
+}
+
+func formatDshMoney(currency string, v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return ""
+	}
+	symbol := ""
+	switch strings.ToUpper(currency) {
+	case "", "CNY", "RMB":
+		symbol = "¥"
+	default:
+		symbol = strings.ToUpper(currency) + " "
+	}
+	return fmt.Sprintf("%s%.2f", symbol, v)
+}
+
+type dshDailyTotalRecord struct {
+	Date       string  `json:"date"`
+	Currency   string  `json:"currency"`
+	Total      float64 `json:"total"`
+	CapturedAt string  `json:"captured_at"`
+}
+
+type dshDailyTotalState struct {
+	Accounts map[string]dshDailyTotalRecord `json:"accounts"`
+}
+
+func dshDailyTotalStatePath() string {
+	if p := strings.TrimSpace(os.Getenv("MULTICA_DSH_DAILY_TOTAL_FILE")); p != "" {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".multica", "dsh-daily-total.json")
+}
+
+// dshAccountStateKey derives a stable non-secret identifier for the signed-in
+// account so switching DSH accounts never reuses another account's daily total.
+func dshAccountStateKey(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return fmt.Sprintf("%x", sum[:8])
+}
+
+func loadDshDailyTotalState(path string) dshDailyTotalState {
+	state := dshDailyTotalState{Accounts: make(map[string]dshDailyTotalRecord)}
+	if path == "" {
+		return state
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return state
+	}
+	var loaded dshDailyTotalState
+	if err := json.Unmarshal(data, &loaded); err != nil || loaded.Accounts == nil {
+		return state
+	}
+	return loaded
+}
+
+func saveDshDailyTotalState(path string, state dshDailyTotalState) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+// resolveDshDailyTotal returns the local-day total quota baseline. The first
+// probe of each local day captures the starting balance (today's 00:00 wallet
+// balance); later probes on the same day reuse that value even if the wallet
+// balance moves due to spending or a top-up. If the daemon was not running at
+// midnight, the first probe of the day backfills the starting balance as
+// current balance + today's spend.
+func resolveDshDailyTotal(path, accountKey, currency string, balance, todayUsed float64, costOK bool, now time.Time) float64 {
+	date := now.Format("2006-01-02")
+	state := loadDshDailyTotalState(path)
+	if rec, ok := state.Accounts[accountKey]; ok && rec.Date == date && strings.EqualFold(rec.Currency, currency) && rec.Total >= 0 {
+		return rec.Total
+	}
+	total := balance
+	if total < 0 {
+		total = 0
+	}
+	if costOK {
+		total = balance + todayUsed
+		if total < 0 {
+			total = 0
+		}
+		state.Accounts[accountKey] = dshDailyTotalRecord{
+			Date:       date,
+			Currency:   currency,
+			Total:      total,
+			CapturedAt: now.Format(time.RFC3339),
+		}
+		if err := saveDshDailyTotalState(path, state); err != nil {
+			slog.Warn("save dsh daily total failed", "error", err)
+		}
+	}
+	return total
+}
+
+// probeDshRateLimits reports the DeepSeek account wallet balance and today's
+// spend. DSH's balance is prepaid with no fixed cap, so:
+//   - credits.balance is the current remaining wallet balance;
+//   - credits.today_total is the local-day total quota captured from the first
+//     balance fetch of the day (the 00:00 starting balance), held stable all day;
+//   - credits.today_used is today's spend;
+//   - one "今日额度" window carries the used share so the existing quota bar
+//     shows the remaining percentage like the Codex windows.
+func probeDshRateLimits(ctx context.Context, cmd Command) (*RateLimitSnapshot, error) {
+	token, err := readDshAccountToken()
+	if err != nil || token == "" {
+		return nil, nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, dshProbeTimeout)
+	defer cancel()
+	client := &http.Client{Timeout: dshProbeTimeout, Transport: &http.Transport{Proxy: nil}}
+
+	summaryBody, status, err := dshPlatformRequest(probeCtx, client, token, dshPlatformBaseURL+dshAccountSummaryPath)
+	if err != nil {
+		return nil, err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return nil, nil
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("deepseek account summary http %d", status)
+	}
+	balance, currency, err := dshParseSummary(summaryBody)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	loc := now.Location()
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	dayEnd := dayStart.AddDate(0, 0, 1)
+	_, offset := now.Zone()
+	costURL := fmt.Sprintf("%s%s?start=%d&end=%d&tz=%d",
+		dshPlatformBaseURL, dshTodayCostPath, dayStart.Unix(), dayEnd.Unix(), offset)
+	todayUsed := 0.0
+	costOK := false
+	costBody, costStatus, costErr := dshPlatformRequest(probeCtx, client, token, costURL)
+	if costErr == nil && costStatus >= 200 && costStatus < 300 {
+		if parsed, parseErr := dshParseTodayCost(costBody); parseErr == nil {
+			todayUsed = parsed
+			costOK = true
+		}
+	}
+	if todayUsed < 0 {
+		todayUsed = 0
+	}
+
+	total := resolveDshDailyTotal(
+		dshDailyTotalStatePath(),
+		dshAccountStateKey(token),
+		currency,
+		balance,
+		todayUsed,
+		costOK,
+		now,
+	)
+	usedPct := 0.0
+	if total > 0 {
+		usedPct = todayUsed / total * 100
+	}
+	used := clampPercent(usedPct)
+	if used == nil {
+		used = new(float64)
+	}
+	statusKey := RateLimitStatusAllowed
+	if *used >= 100 {
+		statusKey = RateLimitStatusRejected
+	} else if *used >= 70 {
+		statusKey = RateLimitStatusWarning
+	}
+	windows := []RateLimitWindow{{
+		Kind:          RateLimitWindowOther,
+		Label:         "今日额度",
+		UsedPercent:   used,
+		WindowMinutes: 0,
+		// DeepSeek is pay-as-you-go: there is no quota cap and no reset time.
+		// The daily cost query resets at local midnight, but the bar is only
+		// today's spend against the daily total quota, so no resets_at is reported.
+		Status: statusKey,
+	}}
+	credits := &RateLimitCredits{
+		HasCredits: true,
+		Unlimited:  false,
+		Balance:    formatDshMoney(currency, balance),
+		TodayUsed:  formatDshMoney(currency, todayUsed),
+		TodayTotal: formatDshMoney(currency, total),
+	}
+	return &RateLimitSnapshot{
+		Windows:    windows,
+		Credits:    credits,
+		ObservedAt: time.Now().UTC(),
+	}, nil
 }

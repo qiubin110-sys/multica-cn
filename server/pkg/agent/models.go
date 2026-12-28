@@ -31,10 +31,14 @@ import (
 // default, which is always closer to what the user's account /
 // environment actually supports than a static guess here.
 type Model struct {
-	ID                                  string             `json:"id"`
-	Label                               string             `json:"label"`
-	Provider                            string             `json:"provider,omitempty"`
-	Default                             bool               `json:"default,omitempty"`
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Provider string `json:"provider,omitempty"`
+	Default  bool   `json:"default,omitempty"`
+	// Multiplier is the provider-side credits consumption rate shown in the
+	// model picker (for example WorkBuddy's "x0.51" or Doubao's "0.95x").
+	// It is display-only metadata; execution still passes only the model ID.
+	Multiplier                          string             `json:"multiplier,omitempty"`
 	ServiceTiers                        []ModelServiceTier `json:"service_tiers,omitempty"`
 	SupportsExplicitStandardServiceTier bool               `json:"supports_explicit_standard_service_tier,omitempty"`
 	// Thinking advertises the runtime's reasoning/effort catalog for this
@@ -311,6 +315,21 @@ func ListModels(ctx context.Context, providerType string, runtimeCmd Command) (C
 		return cachedDiscoveryWithContext(ctx, discoveryCacheKey(providerType, runtimeCmd), func(callCtx context.Context) (Catalog, error) {
 			return discoverCodebuddyModels(callCtx, runtimeCmd)
 		})
+	case "workbuddy":
+		// WorkBuddy's bundled lite CLI cannot complete the CodeBuddy ACP
+		// handshake, but its `--help` advertises the exact model IDs accepted by
+		// `--model`. Join those IDs with the signed-in account's cached product
+		// catalog to recover display names and credits multipliers.
+		return cachedDiscoveryWithContext(ctx, discoveryCacheKey(providerType, runtimeCmd), func(callCtx context.Context) (Catalog, error) {
+			catalog, err := discoverWorkbuddyModels(callCtx, runtimeCmd)
+			if err != nil {
+				return catalog, err
+			}
+			if catalog.Fallback && len(catalog.Models) == 0 {
+				catalog.Models = workbuddyFallbackModels()
+			}
+			return catalog, nil
+		})
 	case "amp":
 		// Amp selects its own models; manual IDs select native modes.
 		return Catalog{Models: []Model{}}, nil
@@ -344,6 +363,13 @@ func ListModels(ctx context.Context, providerType string, runtimeCmd Command) (C
 		// modelId (or session/setModel on a resumed session).
 		return cachedDiscoveryWithContext(ctx, discoveryCacheKey(providerType, runtimeCmd), func(callCtx context.Context) (Catalog, error) {
 			return discoverMuseModels(callCtx, runtimeCmd)
+		})
+	case "doubao":
+		// 豆包工作 CLI (`doubao`) exposes its per-model catalog through
+		// `doubao model list --json`, including each model's effort levels and
+		// default effort. No ACP subprocess is needed for discovery.
+		return cachedDiscoveryWithContext(ctx, discoveryCacheKey(providerType, runtimeCmd), func(callCtx context.Context) (Catalog, error) {
+			return discovered(discoverDoubaoModels(callCtx, runtimeCmd))
 		})
 	case "grok":
 		// xAI Grok Build is ACP-native (`grok agent stdio`); model catalog
@@ -796,6 +822,133 @@ func discoverTraecliModels(ctx context.Context, runtimeCmd Command) ([]Model, er
 		tmpdirPrefix: "multica-traecli-discovery-",
 		acpArgs:      []string{"acp", "serve", "--yolo"},
 	})
+}
+
+// discoverDoubaoModels enumerates the 豆包工作 CLI catalog with
+// `doubao model list --json`. The CLI prints `[cli-chat] {...}` log lines
+// before a single `{"type":"result","subtype":"success","result":{"type":
+// "model_list","models":[...]}}` line; parseDoubaoModels scans for that line.
+// A missing binary, a logged-out account or an unparsable reply yields an
+// empty catalog (manual entry stays available) rather than an error.
+func discoverDoubaoModels(ctx context.Context, runtimeCmd Command) ([]Model, error) {
+	if runtimeCmd.Path == "" {
+		runtimeCmd.Path = "doubao"
+	}
+	if _, err := exec.LookPath(runtimeCmd.Path); err != nil {
+		return nil, nil
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := runtimeCmd.exec(runCtx, "model", "list", "--json")
+	hideAgentWindow(cmd)
+	out, err := outputOwned(cmd, runtimeCmd.logger)
+	if err != nil && len(out) == 0 {
+		return nil, nil
+	}
+	models := parseDoubaoModels(string(out))
+	if len(models) > 0 {
+		if multipliers := fetchDoubaoModelMultipliers(runCtx); len(multipliers) > 0 {
+			for i := range models {
+				if v := strings.TrimSpace(multipliers[models[i].ID]); v != "" {
+					models[i].Multiplier = v
+				}
+			}
+		}
+	}
+	return models, nil
+}
+
+// doubaoThinkingLabels maps the CLI's effort tokens to the labels its own
+// session/new configOptions use.
+var doubaoThinkingLabels = map[string]string{
+	"low":    "Low",
+	"medium": "Medium",
+	"high":   "High",
+	"xhigh":  "Extra high",
+	"max":    "Maximum",
+}
+
+type doubaoModelListEntry struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	IsDefault     bool     `json:"is_default"`
+	Efforts       []string `json:"efforts"`
+	DefaultEffort string   `json:"default_effort"`
+}
+
+// ParseDoubaoModelCatalog parses `doubao model list --json` stdout into Model
+// entries. Exported for the daemon's account availability probe, which counts
+// the catalog the same way discovery does.
+func ParseDoubaoModelCatalog(output string) []Model {
+	return parseDoubaoModels(output)
+}
+
+// parseDoubaoModels turns `doubao model list --json` stdout into Model entries
+// carrying each model's own effort catalog. Lines that are not the terminal
+// result frame (cli-chat log noise, partial writes) are skipped.
+func parseDoubaoModels(output string) []Model {
+	var models []Model
+	seen := map[string]bool{}
+	scanner := bufio.NewScanner(strings.NewReader(output))
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var frame struct {
+			Type    string `json:"type"`
+			Subtype string `json:"subtype"`
+			IsError bool   `json:"is_error"`
+			Result  struct {
+				Type   string                 `json:"type"`
+				Models []doubaoModelListEntry `json:"models"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(line), &frame); err != nil {
+			continue
+		}
+		if frame.Type != "result" || frame.IsError || frame.Result.Type != "model_list" {
+			continue
+		}
+		for _, entry := range frame.Result.Models {
+			id := strings.TrimSpace(entry.ID)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			label := strings.TrimSpace(entry.Name)
+			if label == "" {
+				label = id
+			}
+			m := Model{
+				ID:       id,
+				Label:    label,
+				Provider: "doubao",
+				Default:  entry.IsDefault,
+			}
+			if len(entry.Efforts) > 0 {
+				thinking := &ModelThinking{DefaultLevel: strings.TrimSpace(entry.DefaultEffort)}
+				for _, effort := range entry.Efforts {
+					value := strings.TrimSpace(effort)
+					if value == "" {
+						continue
+					}
+					display, ok := doubaoThinkingLabels[value]
+					if !ok {
+						display = value
+					}
+					thinking.SupportedLevels = append(thinking.SupportedLevels, ThinkingLevel{Value: value, Label: display})
+				}
+				if len(thinking.SupportedLevels) > 0 {
+					m.Thinking = thinking
+				}
+			}
+			models = append(models, m)
+		}
+		break
+	}
+	return models
 }
 
 // discoverMcodeModels spins up a throwaway `mcode acp` process and reads the
@@ -3294,6 +3447,41 @@ func codebuddyFallbackCatalog() Catalog {
 	models := codebuddyStaticModels()
 	applyCodebuddyStaticThinking(models)
 	return Catalog{Models: models, Fallback: true}
+}
+
+// workbuddyFallbackModels is WorkBuddy's static last-resort catalog. The
+// WorkBuddy CLI is the same CodeBuddy stream-json family, but its live model
+// roster comes from the signed-in WorkBuddy account; these IDs mirror the
+// models advertised by the bundled 2.185.0 lite bundle.
+func workbuddyFallbackModels() []Model {
+	// Last resort only when the bundled CLI cannot be asked for `--help`.
+	// Mirrors its current advertised list so the picker never offers the old,
+	// unsupported IDs; labels/multipliers come from live discovery normally.
+	return []Model{
+		{ID: "fast-model", Label: "快速", Provider: "workbuddy"},
+		{ID: "balanced-model", Label: "均衡", Provider: "workbuddy"},
+		{ID: "deep-model", Label: "极致", Provider: "workbuddy"},
+		{ID: "hy4std", Label: "Hy4", Provider: "workbuddy"},
+		{ID: "hy4.1-flash", Label: "Hy4.1 flash", Provider: "workbuddy"},
+		{ID: "hy4.1-flash-paid", Label: "Hy4.1 flash", Provider: "workbuddy"},
+		{ID: "deepseek-v4.1-flash", Label: "DeepSeek-V4.1-Flash", Provider: "workbuddy"},
+		{ID: "kimi-k3.2-flash", Label: "Kimi-K3.2-Flash", Provider: "workbuddy"},
+		{ID: "minimax-m4", Label: "MiniMax-M4", Provider: "workbuddy"},
+		{ID: "qwen4-max", Label: "Qwen4-Max", Provider: "workbuddy"},
+		{ID: "minimax-m4-highspeed", Label: "MiniMax-M4-Highspeed", Provider: "workbuddy"},
+		{ID: "glm-5.4", Label: "GLM-5.4", Provider: "workbuddy"},
+		{ID: "glm-5.3", Label: "GLM-5.3", Provider: "workbuddy"},
+		{ID: "glm-5.3-flash", Label: "GLM-5.3-Flash", Provider: "workbuddy"},
+		{ID: "glm-5.2", Label: "GLM-5.2", Provider: "workbuddy"},
+		{ID: "space-bunny", Label: "Space-Bunny", Provider: "workbuddy"},
+		{ID: "minimax-m3.1-flash", Label: "MiniMax-M3.1-Flash", Provider: "workbuddy"},
+		{ID: "kimi-k3.1-pro", Label: "Kimi-K3.1-Pro", Provider: "workbuddy"},
+		{ID: "kimi-k3-1", Label: "Kimi-K3", Provider: "workbuddy"},
+		{ID: "kimi-k2.8-preview", Label: "Kimi-K2.8-Preview", Provider: "workbuddy"},
+		{ID: "deepseek-v4-pro", Label: "DeepSeek-V4-Pro", Provider: "workbuddy"},
+		{ID: "step-5", Label: "Step-5", Provider: "workbuddy"},
+		{ID: "mimo-v2.6-pro", Label: "Xiaomi MiMo-V2.6-Pro", Provider: "workbuddy"},
+	}
 }
 
 // codebuddyStaticModels is the fallback catalog when ACP discovery fails

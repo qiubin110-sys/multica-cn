@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
@@ -62,7 +63,7 @@ func TestListDaemonWorkspaces_VersionsTrackConfigAndProfileWrites(t *testing.T) 
 	tick := func() { time.Sleep(2 * time.Millisecond) }
 
 	initial := list("initial")
-	if again := list("repeat"); again != initial {
+	if again := list("repeat"); !reflect.DeepEqual(again, initial) {
 		t.Fatalf("versions not stable without writes: %+v vs %+v", initial, again)
 	}
 
@@ -120,7 +121,7 @@ func TestListDaemonWorkspaces_VersionsTrackConfigAndProfileWrites(t *testing.T) 
 		newDaemonTokenRequest(http.MethodGet, "/api/daemon/workspaces", nil, workspaceID, "daemon-versions-"+suffix)).Want(http.StatusOK)
 	var scoped []DaemonWorkspaceResponse
 	w.JSON(&scoped)
-	if len(scoped) != 1 || scoped[0] != afterDelete.ws {
+	if len(scoped) != 1 || !reflect.DeepEqual(scoped[0], afterDelete.ws) {
 		t.Fatalf("daemon-token listing = %+v, want %+v", scoped, afterDelete.ws)
 	}
 }

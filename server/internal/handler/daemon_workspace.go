@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -27,6 +28,66 @@ type DaemonWorkspaceResponse struct {
 	// Both are opaque; older daemons ignore them.
 	ConfigVersion          string `json:"config_version"`
 	RuntimeProfilesVersion string `json:"runtime_profiles_version"`
+	// ActiveRuntimeIDs lists runtime rows currently bound to at least one
+	// non-archived user agent. ActiveProviders lists the built-in providers
+	// among them (custom profile runtimes are only represented by ID so they
+	// never wake an inactive built-in CLI that shares the same provider).
+	// Both are nil when the active-set lookup failed; an empty array means
+	// "known to have no active agents", which lets the daemon pause probes.
+	ActiveRuntimeIDs []string `json:"active_runtime_ids"`
+	ActiveProviders  []string `json:"active_providers"`
+}
+
+// daemonWorkspaceActiveInfo returns the runtime IDs and built-in providers
+// currently used by at least one active (non-archived) user agent. On a query
+// error it returns nil slices so the daemon treats the active set as unknown
+// instead of accidentally pausing every probe.
+func (h *Handler) daemonWorkspaceActiveInfo(ctx context.Context, workspaceID pgtype.UUID) ([]string, []string) {
+	agents, err := h.Queries.ListAgents(ctx, workspaceID)
+	if err != nil {
+		return nil, nil
+	}
+	if len(agents) == 0 {
+		return []string{}, []string{}
+	}
+	runtimes, err := h.Queries.ListAgentRuntimes(ctx, workspaceID)
+	if err != nil {
+		return nil, nil
+	}
+	providerByRuntime := make(map[string]string, len(runtimes))
+	for _, rt := range runtimes {
+		providerByRuntime[uuidToString(rt.ID)] = rt.Provider
+		if rt.ProfileID.Valid {
+			providerByRuntime[uuidToString(rt.ID)+"#custom"] = rt.Provider
+		}
+	}
+	idSet := make(map[string]struct{})
+	providerSet := make(map[string]struct{})
+	for _, a := range agents {
+		if !a.RuntimeID.Valid {
+			continue
+		}
+		id := uuidToString(a.RuntimeID)
+		provider, ok := providerByRuntime[id]
+		if !ok {
+			continue
+		}
+		idSet[id] = struct{}{}
+		if _, custom := providerByRuntime[id+"#custom"]; !custom && provider != "" {
+			providerSet[provider] = struct{}{}
+		}
+	}
+	ids := make([]string, 0, len(idSet))
+	for id := range idSet {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	providers := make([]string, 0, len(providerSet))
+	for provider := range providerSet {
+		providers = append(providers, provider)
+	}
+	sort.Strings(providers)
+	return ids, providers
 }
 
 // ListDaemonWorkspaces returns the minimal workspace membership projection
@@ -82,6 +143,12 @@ func (h *Handler) ListDaemonWorkspaces(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resp = []DaemonWorkspaceResponse{h.daemonWorkspaceToResponse(row.ID, row.Name, row.UpdatedAt, row.RuntimeProfilesVersion)}
+	}
+
+	for i := range resp {
+		ids, providers := h.daemonWorkspaceActiveInfo(r.Context(), parseUUID(resp[i].ID))
+		resp[i].ActiveRuntimeIDs = ids
+		resp[i].ActiveProviders = providers
 	}
 
 	etag := daemonWorkspacesETag(resp)

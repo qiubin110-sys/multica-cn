@@ -203,8 +203,10 @@ export const config = {
   matcher: [
     "/v1/:path*",
     // Uploads stream through an App Router handler instead of Proxy's body clone.
+    // Local voice transcription stays on this machine and is served by its own
+    // App Router handlers, so it must not be rewritten to the Go API upstream.
     "/api",
-    "/api/((?!upload-file(?:/|$)).*)",
+    "/api/((?!upload-file(?:/|$)|local-voice(?:/|$)).*)",
     "/auth/:path*",
     "/docs/:path*",
     "/ws",

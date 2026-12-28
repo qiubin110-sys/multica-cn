@@ -78,6 +78,12 @@ export interface RuntimeDevice {
   provider: string;
   launch_header: string;
   status: "online" | "offline";
+  /**
+   * Count of non-archived user agents bound to this runtime. 0 means dormant:
+   * the daemon pauses health/quota probes and the UI shows "no active agents"
+   * instead of green online. Omitted by older backends.
+   */
+  active_agent_count?: number;
   device_info: string;
   metadata: Record<string, unknown>;
   owner_id: string | null;
@@ -140,6 +146,7 @@ export const RUNTIME_PROFILE_PROTOCOL_FAMILIES = [
   "qoderclicn",
   "traecli",
   "grok",
+  "doubao",
   "qwen",
   "qwenpaw",
   "droid",
@@ -1204,6 +1211,17 @@ export interface RuntimeUsage {
   uncosted_cache_write_tokens?: number;
 }
 
+// One (date, agent, model) bucket of tasks that actually ran on a runtime.
+// Used by providers whose CLI does not report per-task token usage (Doubao),
+// so the runtime page can still show a runtime-scoped activity view.
+export interface RuntimeTaskUsageDaily {
+  date: string;
+  agent_id: string;
+  model: string;
+  task_count: number;
+  duration_seconds: number;
+}
+
 // Subscription rate limits of the account a runtime's agent CLI runs under
 // (`GET /api/runtimes/:id/rate-limits`, MUL-9427), as the CLI last reported
 // them during a task. Window kinds and statuses fall back to "other" / ""
@@ -1224,6 +1242,8 @@ export interface RuntimeRateLimitWindow {
   label?: string;
   /** 0-100; can run slightly past 100. Absent when the CLI did not say. */
   used_percent?: number;
+  /** Optional provider-supplied usage line (e.g. Doubao's used/total credits). */
+  detail?: string;
   /** 0 when unknown. */
   window_minutes: number;
   resets_at?: string;
@@ -1234,8 +1254,65 @@ export interface RuntimeRateLimits {
   plan_type: string;
   status: RuntimeRateLimitStatus;
   windows: RuntimeRateLimitWindow[];
-  credits?: { has_credits: boolean; unlimited: boolean; balance: string };
+  credits?: {
+    has_credits: boolean;
+    unlimited: boolean;
+    balance: string;
+    /** Today's local-day spend / starting balance (balance + spend), e.g. DeepSeek Harness. */
+    today_used?: string;
+    today_total?: string;
+  };
+  /**
+   * Account-level consumption summary for providers that expose official usage
+   * statistics without per-task token reporting (Doubao points history).
+   */
+  usage?: RuntimeRateLimitUsage;
+  /**
+   * Account-wide points/credits balance from the provider's billing endpoint
+   * (WorkBuddy). It covers every client on the account and is shown apart
+   * from this runtime's task activity usage.
+   */
+  account_credits?: RuntimeRateLimitAccountCredits;
   observed_at: string;
+}
+
+export interface RuntimeRateLimitAccountCredits {
+  provider?: string;
+  total: number;
+  total_size: number;
+  used: number;
+  currency?: string;
+  enterprise?: boolean;
+  packages?: RuntimeRateLimitCreditPackage[];
+  nearest_expiry?: string;
+  updated_at: string;
+}
+
+export interface RuntimeRateLimitCreditPackage {
+  name: string;
+  remain: number;
+  size: number;
+  monthly?: boolean;
+  refresh_at?: string;
+  expires_at?: string;
+}
+
+export interface RuntimeRateLimitUsage {
+  unit: string;
+  /** Trailing window length covered by `daily` (Doubao: 30). */
+  days: number;
+  total: number;
+  deducted: number;
+  exempted: number;
+  daily: RuntimeRateLimitUsageDay[];
+}
+
+export interface RuntimeRateLimitUsageDay {
+  /** Calendar day, YYYY-MM-DD (Beijing time for Doubao). */
+  date: string;
+  total: number;
+  deducted: number;
+  exempted: number;
 }
 
 export interface RuntimeRateLimitsResponse {
@@ -1244,6 +1321,44 @@ export interface RuntimeRateLimitsResponse {
 
 export interface WorkspaceRuntimeRateLimitsResponse {
   rate_limits: Record<string, RuntimeRateLimits>;
+}
+
+// One-time official Doubao browser login used by the package-credit quota
+// probe. The sealed cookie jar stays on the runtime machine; this response only
+// carries progress and whether the credential file exists.
+export type DoubaoAccountLoginState =
+  | "idle"
+  | "starting"
+  | "waiting_scan"
+  | "verifying"
+  | "succeeded"
+  | "failed";
+
+export interface DoubaoAccountStatus {
+  provider: "doubao";
+  configured: boolean;
+  saved_at?: string;
+  state: DoubaoAccountLoginState;
+  message?: string;
+  running: boolean;
+  started_at?: string;
+  finished_at?: string;
+}
+
+// One-time official WorkBuddy web login (scan/confirm in browser) used by the
+// points probe and the CLI auth file. Tokens never reach this response.
+export type WorkBuddyAccountLoginState = DoubaoAccountLoginState;
+
+export interface WorkBuddyAccountStatus {
+  provider: "workbuddy";
+  configured: boolean;
+  saved_at?: string;
+  state: WorkBuddyAccountLoginState;
+  message?: string;
+  running: boolean;
+  login_url?: string;
+  started_at?: string;
+  finished_at?: string;
 }
 
 // One (agent, provider, model) row of the "Cost by agent" tab on the runtime
@@ -1420,6 +1535,8 @@ export interface RuntimeModel {
   label: string;
   provider?: string;
   default?: boolean;
+  /** Provider-side credits consumption rate, e.g. "x0.51" / "0.95x". */
+  multiplier?: string;
   /**
    * Per-model reasoning/effort catalog discovered by the daemon. Currently
    * populated for claude, codex, and opencode runtimes; omitted (or undefined)

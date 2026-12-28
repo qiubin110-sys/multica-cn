@@ -15,7 +15,7 @@ import (
 )
 
 func TestSupportsRateLimitProbe_OfficialCLIOnly(t *testing.T) {
-	for _, provider := range []string{"codex", "antigravity", "grok"} {
+	for _, provider := range []string{"codex", "antigravity", "grok", "dsh"} {
 		if !SupportsRateLimitProbe(provider) {
 			t.Fatalf("expected SupportsRateLimitProbe(%q) = true", provider)
 		}
@@ -135,6 +135,31 @@ func TestParseGrokUsageStdout(t *testing.T) {
 	}
 	if snap.Windows[0].Kind != RateLimitWindowWeekly || *snap.Windows[0].UsedPercent != 64 {
 		t.Fatalf("window = %+v", snap.Windows[0])
+	}
+	// The official Grok CLI typically takes 9-14s on Windows for its
+	// authenticated usage check; the timeout must leave headroom above that.
+	if grokUsageTimeout < 20*time.Second {
+		t.Fatalf("grokUsageTimeout = %v, want >= 20s", grokUsageTimeout)
+	}
+	// Also cover the current official output envelope (Free + pay-as-you-go),
+	// which the CLI pretty-prints across multiple lines (with optional log noise).
+	snap, err = parseGrokUsageStdout([]byte("INFO checking quota\n"+`{
+  "status": "ok",
+  "plan": "Free",
+  "period": "weekly",
+  "usedPercent": 100.0,
+  "resetsAt": "2026-12-29T13:06:52Z",
+  "payAsYouGo": {
+    "mode": "unlimited",
+    "usedCents": 0
+  },
+  "partialFailure": null
+}`), now)
+	if err != nil || snap == nil || snap.PlanType != "Free" || len(snap.Windows) != 1 {
+		t.Fatalf("official Free snapshot = (%+v, %v)", snap, err)
+	}
+	if *snap.Windows[0].UsedPercent != 100 || snap.Windows[0].ResetsAt == nil {
+		t.Fatalf("official Free window = %+v", snap.Windows[0])
 	}
 }
 
@@ -415,5 +440,85 @@ func TestParseAntigravityUsageStdout_TruncatesLabelsOnUTF8Boundary(t *testing.T)
 		if strings.ContainsRune(rtLabel, utf8.RuneError) {
 			t.Errorf("window[%d] JSON round-tripped label contains replacement rune: %q", i, rtLabel)
 		}
+	}
+}
+
+func TestDshParseAccountSummaryAndTodayCost(t *testing.T) {
+	summary := []byte(`{"code":0,"msg":"","data":{"biz_code":0,"biz_data":{
+		"normal_wallets":[{"currency":"CNY","balance":"10.1919549900000000"}],
+		"bonus_wallets":[{"currency":"CNY","balance":"0"}],
+		"total_costs":[{"currency":"CNY","amount":"15.8584876100000000"}]}}}`)
+	balance, currency, err := dshParseSummary(summary)
+	if err != nil {
+		t.Fatalf("dshParseSummary error: %v", err)
+	}
+	if currency != "CNY" || balance < 10.191 || balance > 10.193 {
+		t.Fatalf("balance=%v currency=%q, want ~10.192 CNY", balance, currency)
+	}
+
+	cost := []byte(`{"code":0,"data":{"biz_code":0,"biz_data":{"data":[
+		{"currency":"CNY","series":[
+			{"model":"deepseek-flash","buckets":[{"time":1,"cost":"0.0764114000000000"},{"time":2,"cost":"0"}]},
+			{"model":"deepseek-v4-pro","buckets":[{"time":1,"cost":"0.1262316000000000"}]}
+		]}
+	]}}}`)
+	today, err := dshParseTodayCost(cost)
+	if err != nil {
+		t.Fatalf("dshParseTodayCost error: %v", err)
+	}
+	if today < 0.2026 || today > 0.2027 {
+		t.Fatalf("today=%v, want ~0.20264", today)
+	}
+	if got := formatDshMoney("CNY", balance); got != "¥10.19" {
+		t.Fatalf("formatDshMoney = %q, want ¥10.19", got)
+	}
+}
+
+func TestResolveDshDailyTotal(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "dsh-daily-total.json")
+	loc := time.FixedZone("CST", 8*60*60)
+
+	// First probe of the day at 00:00:05 captures the 00:00 balance as total quota.
+	midnight := time.Date(2026, 12, 27, 0, 0, 5, 0, loc)
+	if got := resolveDshDailyTotal(statePath, "acct-a", "CNY", 10.39, 0, true, midnight); got != 10.39 {
+		t.Fatalf("midnight total = %v, want 10.39", got)
+	}
+
+	// Later the same day: balance drops to 10.19 after spending 0.20, total stays 10.39.
+	later := time.Date(2026, 12, 27, 9, 0, 0, 0, loc)
+	if got := resolveDshDailyTotal(statePath, "acct-a", "CNY", 10.19, 0.20, true, later); got != 10.39 {
+		t.Fatalf("same-day total = %v, want fixed 10.39", got)
+	}
+
+	// A midday top-up does not change the day's captured total either.
+	if got := resolveDshDailyTotal(statePath, "acct-a", "CNY", 15.19, 0.20, true, later); got != 10.39 {
+		t.Fatalf("after top-up total = %v, want fixed 10.39", got)
+	}
+
+	// Next local day captures the new 00:00 balance.
+	nextDay := time.Date(2026, 12, 28, 0, 0, 5, 0, loc)
+	if got := resolveDshDailyTotal(statePath, "acct-a", "CNY", 10.19, 0, true, nextDay); got != 10.19 {
+		t.Fatalf("next-day total = %v, want 10.19", got)
+	}
+
+	// A different account has no state for the day and backfills from balance+spend.
+	if got := resolveDshDailyTotal(statePath, "acct-b", "CNY", 5.19, 0.20, true, later); got < 5.3899 || got > 5.3901 {
+		t.Fatalf("new account midday total = %v, want backfilled 5.39", got)
+	}
+}
+
+func TestReadDshAccountToken(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DSH_HOME", dir)
+	if tok, err := readDshAccountToken(); err != nil || tok != "" {
+		t.Fatalf("missing credentials = (%q, %v), want (\"\", nil)", tok, err)
+	}
+	cred := "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: test-token-123\n      issuer: https://platform.deepseek.com\n"
+	if err := os.WriteFile(filepath.Join(dir, ".credentials.yaml"), []byte(cred), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := readDshAccountToken()
+	if err != nil || tok != "test-token-123" {
+		t.Fatalf("readDshAccountToken = (%q, %v), want test-token-123", tok, err)
 	}
 }

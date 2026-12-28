@@ -891,6 +891,26 @@ func (h *Handler) notifyDaemonWorkspacesChanged(userIDs ...string) {
 	}
 }
 
+// notifyWorkspaceAgentsChanged tells every member's daemon to re-read its
+// workspace active-agent projection after an agent lifecycle or runtime
+// binding change. Daemons use that projection to start/stop runtime probes.
+func (h *Handler) notifyWorkspaceAgentsChanged(ctx context.Context, workspaceID pgtype.UUID) {
+	if h.DaemonWorkspaceRefresh == nil {
+		return
+	}
+	members, err := h.Queries.ListMembersWithUser(ctx, workspaceID)
+	if err != nil {
+		return
+	}
+	userIDs := make([]string, 0, len(members))
+	for _, member := range members {
+		if member.UserID.Valid {
+			userIDs = append(userIDs, uuidToString(member.UserID))
+		}
+	}
+	h.notifyDaemonWorkspacesChanged(userIDs...)
+}
+
 // NotifyRuntimeGone emits the post-commit runtime invalidation signal. It is
 // exported so the runtime GC can use the same publisher as request handlers.
 func (h *Handler) NotifyRuntimeGone(runtimeID string) {

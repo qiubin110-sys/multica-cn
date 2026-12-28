@@ -31,7 +31,13 @@ export const costStackConfig = {
   cacheWrite: { label: "Cache write", color: "var(--chart-3)" },
 } satisfies ChartConfig;
 
-export function DailyCostChart({ data }: { data: DailyCostStackData[] }) {
+export function DailyCostChart({
+  data,
+  currency = "$",
+}: {
+  data: DailyCostStackData[];
+  currency?: string;
+}) {
   const { t } = useT("runtimes");
   // No internal empty-state — the parent decides what to show in place of
   // the chart (often a diagnostic explaining *why* there's no cost). Letting
@@ -51,7 +57,7 @@ export function DailyCostChart({ data }: { data: DailyCostStackData[] }) {
           tickLine={false}
           axisLine={false}
           tickMargin={8}
-          tickFormatter={(v: number) => `$${v}`}
+          tickFormatter={(v: number) => `${currency}${v}`}
           width="auto"
         />
         <ChartTooltip
@@ -59,7 +65,7 @@ export function DailyCostChart({ data }: { data: DailyCostStackData[] }) {
             <ChartTooltipContent
               formatter={(value, name) =>
                 typeof value === "number"
-                  ? `$${value.toFixed(2)} ${name}`
+                  ? `${currency}${value.toFixed(2)} ${name}`
                   : `${value} ${name}`
               }
               footer={(payload) => {
@@ -73,7 +79,7 @@ export function DailyCostChart({ data }: { data: DailyCostStackData[] }) {
                   <div className="flex items-center justify-between gap-2 font-medium">
                     <span>{t(($) => $.charts.tooltip_total)}</span>
                     <span className="font-mono tabular-nums">
-                      ${total.toFixed(2)}
+                      {currency}{total.toFixed(2)}
                     </span>
                   </div>
                 );

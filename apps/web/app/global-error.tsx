@@ -14,6 +14,83 @@ import { HTML_LANG } from "@/lib/html-lang";
  * explicitly here. Section-level failures are handled in place by
  * `@multica/ui` ErrorBoundary and don't reach this far.
  */
+
+// After a web redeploy, a tab that is still running the previous build can ask
+// for a route chunk whose hashed filename no longer exists. Next surfaces that
+// as a ChunkLoadError in this boundary. A single hard reload fetches the new
+// document with the current chunk map, so recover automatically once and keep
+// a cooldown guard to avoid a reload loop if the chunk is genuinely missing.
+const CHUNK_RELOAD_KEY = "multica:chunk-reload-at";
+const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
+const CHUNK_ERROR_PATTERN =
+  /ChunkLoadError|Failed to load chunk|Loading chunk [\w-]+ failed|Loading CSS chunk|Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed/i;
+
+export function isChunkLoadError(error: unknown): boolean {
+  if (error && typeof error === "object") {
+    const { name, message } = error as { name?: unknown; message?: unknown };
+    return (
+      (typeof name === "string" && CHUNK_ERROR_PATTERN.test(name)) ||
+      (typeof message === "string" && CHUNK_ERROR_PATTERN.test(message))
+    );
+  }
+  return typeof error === "string" && CHUNK_ERROR_PATTERN.test(error);
+}
+
+const reportedErrors = new WeakSet<object>();
+
+function reportClientError(error: Error & { digest?: string }) {
+  if (typeof window === "undefined") return;
+  if (typeof error === "object" && error !== null) {
+    if (reportedErrors.has(error)) return;
+    reportedErrors.add(error);
+  }
+  try {
+    const scripts = Array.from(document.scripts)
+      .map((s) => s.src)
+      .filter(Boolean)
+      .slice(-40);
+    const payload = {
+      name: error?.name,
+      message: String(error?.message ?? "").slice(0, 4000),
+      stack: String(error?.stack ?? "").slice(0, 8000),
+      digest: error?.digest,
+      chunk: isChunkLoadError(error),
+      href: window.location.href,
+      referrer: document.referrer,
+      ua: navigator.userAgent,
+      language: navigator.language,
+      scripts,
+    };
+    const body = JSON.stringify(payload);
+    void fetch("/client-error-report", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+      keepalive: true,
+      credentials: "omit",
+    }).catch(() => {});
+  } catch {
+    // Diagnostics must never break the error page itself.
+  }
+}
+
+function tryReloadOnce() {
+  try {
+    const lastReload = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) ?? "0");
+    if (
+      Number.isFinite(lastReload) &&
+      lastReload > 0 &&
+      Date.now() - lastReload < CHUNK_RELOAD_COOLDOWN_MS
+    ) {
+      return;
+    }
+    window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+  } catch {
+    return;
+  }
+  window.location.reload();
+}
+
 export default function GlobalError({
   error,
   reset,
@@ -26,7 +103,9 @@ export default function GlobalError({
 
   useEffect(() => {
     captureException(error, { source: "global-error", digest: error.digest });
+    reportClientError(error);
     setLocale(resolveEmergencyLocale());
+    if (isChunkLoadError(error)) tryReloadOnce();
   }, [error]);
 
   return (
@@ -48,7 +127,13 @@ export default function GlobalError({
           <p style={{ marginTop: 8, color: "#666" }}>{copy.description}</p>
           <button
             type="button"
-            onClick={reset}
+            onClick={() => {
+              if (isChunkLoadError(error)) {
+                window.location.reload();
+                return;
+              }
+              reset();
+            }}
             // This boundary replaces the root layout, so neither design
             // tokens nor utility classes are available here. Keep this 6px
             // fallback aligned with the resolved product `radius-md`.

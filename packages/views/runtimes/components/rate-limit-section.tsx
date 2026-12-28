@@ -275,20 +275,29 @@ function Meter({
   );
 }
 
-function WindowRow({ view }: { view: RateLimitWindowView }) {
+function WindowRow({
+  view,
+  detail,
+  rightNote,
+}: {
+  view: RateLimitWindowView;
+  detail?: string;
+  rightNote?: string;
+}) {
   const text = useRateLimitText();
   const label = text.windowLabel(view.window);
   const verdict = text.verdict(view);
   const usage = text.usage(view);
-  const reset = text.reset(view);
+  const secondary = rightNote ?? text.reset(view);
+  const subline = detail ?? verdict?.text;
   return (
     <div className="grid grid-cols-[minmax(0,9.5rem)_minmax(0,1fr)_minmax(0,8.5rem)] items-center gap-x-5 px-4 py-3">
       <span className="truncate text-label font-medium">{label}</span>
       <div className="min-w-0 space-y-1.5">
         <Meter view={view} label={label} />
-        {verdict && (
-          <p className={cn("truncate text-caption text-muted-foreground", TEXT_TONE[verdict.tone])}>
-            {verdict.text}
+        {subline && (
+          <p className={cn("truncate text-caption text-muted-foreground", !detail && verdict && TEXT_TONE[verdict.tone])}>
+            {subline}
           </p>
         )}
       </div>
@@ -296,8 +305,8 @@ function WindowRow({ view }: { view: RateLimitWindowView }) {
         <p className={cn("truncate text-body font-medium tabular-nums", TEXT_TONE[view.tone])}>
           {usage ?? "—"}
         </p>
-        {reset && (
-          <p className="truncate text-caption text-muted-foreground tabular-nums">{reset}</p>
+        {secondary && (
+          <p className="truncate text-caption text-muted-foreground tabular-nums">{secondary}</p>
         )}
       </div>
     </div>
@@ -307,11 +316,22 @@ function WindowRow({ view }: { view: RateLimitWindowView }) {
 export function RateLimitSection({ runtime, children }: { runtime: AgentRuntime; children?: React.ReactNode }) {
   const { t } = useT("runtimes");
   const { data, isLoading } = useQuery(runtimeRateLimitsOptions(runtime.id));
+  const isDoubao = runtime.provider === "doubao";
+  const isWorkbuddy = runtime.provider === "workbuddy";
+  const providerKind = isDoubao ? "doubao" : isWorkbuddy ? "workbuddy" : "generic";
   return (
     <>
-      <ObjectSection title={t(($) => $.rate_limits.title)}>
+      <ObjectSection
+        title={
+          isDoubao
+            ? t(($) => $.rate_limits.doubao_title)
+            : isWorkbuddy
+              ? t(($) => $.rate_limits.workbuddy_title)
+              : t(($) => $.rate_limits.title)
+        }
+      >
         {isLoading ? <Skeleton className="h-32 w-full rounded-lg" /> : (
-          <RateLimitBody rateLimits={data?.rate_limits ?? null} />
+          <RateLimitBody rateLimits={data?.rate_limits ?? null} providerKind={providerKind} />
         )}
       </ObjectSection>
       {!isLoading && children}
@@ -319,20 +339,57 @@ export function RateLimitSection({ runtime, children }: { runtime: AgentRuntime;
   );
 }
 
-function RateLimitBody({ rateLimits }: { rateLimits: RuntimeRateLimits | null }) {
+function RateLimitBody({
+  rateLimits,
+  isDoubao = false,
+  providerKind = isDoubao ? "doubao" : "generic",
+}: {
+  rateLimits: RuntimeRateLimits | null;
+  isDoubao?: boolean;
+  providerKind?: "doubao" | "workbuddy" | "generic";
+}) {
+  const isWorkbuddy = providerKind === "workbuddy";
   const text = useRateLimitText();
   const timeAgo = useTimeAgo();
   const now = useMinuteTick();
   const views = useWindowViews(rateLimits, now);
   const credits = rateLimits?.credits;
   const showCredits = hasActiveRateLimitCredits(credits);
+  // DeepSeek Harness (pay-as-you-go): one window bar shows today's spend against
+  // today's starting balance (current balance + today's spend). Total quota sits
+  // in the secondary slot; the subline carries today's spend and remaining balance.
+  const walletToday =
+    credits?.today_used && credits.today_total ? credits : undefined;
+  const walletDetail = walletToday
+    ? text.t(($) => $.rate_limits.today_used_detail, {
+        used: walletToday.today_used!,
+        remaining: text.creditBalance(walletToday.balance),
+      })
+    : undefined;
+  const walletTotal = walletToday
+    ? text.t(($) => $.rate_limits.total_quota, {
+        amount: walletToday.today_total!,
+      })
+    : undefined;
 
   if (!rateLimits || (views.length === 0 && !showCredits)) {
     return (
       <ObjectSectionEmpty
         icon={Gauge}
-        title={text.t(($) => $.rate_limits.empty_title)}
-        description={text.t(($) => $.rate_limits.empty_hint)}
+        title={
+          isWorkbuddy
+            ? text.t(($) => $.rate_limits.workbuddy_empty_title)
+            : isDoubao
+              ? text.t(($) => $.rate_limits.doubao_empty_title)
+              : text.t(($) => $.rate_limits.empty_title)
+        }
+        description={
+          isWorkbuddy
+            ? text.t(($) => $.rate_limits.workbuddy_empty_hint)
+            : isDoubao
+              ? text.t(($) => $.rate_limits.doubao_empty_hint)
+              : text.t(($) => $.rate_limits.empty_hint)
+        }
       />
     );
   }
@@ -346,15 +403,26 @@ function RateLimitBody({ rateLimits }: { rateLimits: RuntimeRateLimits | null })
             {plan}
           </span>
         )}
-        <span className="min-w-0 truncate">{text.t(($) => $.rate_limits.caption)}</span>
+        <span className="min-w-0 truncate">
+          {isWorkbuddy
+            ? text.t(($) => $.rate_limits.workbuddy_caption)
+            : isDoubao
+              ? text.t(($) => $.rate_limits.doubao_caption)
+              : text.t(($) => $.rate_limits.caption)}
+        </span>
         <span className="ml-auto shrink-0 tabular-nums">
           {text.t(($) => $.rate_limits.updated, { ago: timeAgo(rateLimits.observed_at) })}
         </span>
       </div>
       {views.map((view, index) => (
-        <WindowRow key={`${view.window.kind}-${view.window.label ?? index}`} view={view} />
+        <WindowRow
+          key={`${view.window.kind}-${view.window.label ?? index}`}
+          view={view}
+          detail={walletToday ? walletDetail : view.window.detail}
+          rightNote={walletToday ? walletTotal : undefined}
+        />
       ))}
-      {showCredits && credits && (
+      {showCredits && credits && !walletToday && (
         <div className="flex items-center justify-between gap-4 px-4 py-3">
           <span className="text-label font-medium">{text.t(($) => $.rate_limits.credits)}</span>
           <span className="text-body font-medium tabular-nums">

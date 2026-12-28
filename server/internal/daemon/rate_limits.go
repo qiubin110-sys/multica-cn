@@ -175,7 +175,20 @@ func (d *Daemon) startRateLimitFlush(ctx context.Context, taskID, runtimeID stri
 const (
 	rateLimitProbeInitialDelay = 5 * time.Second
 	rateLimitProbeInterval     = 10 * time.Minute
+	// Rate-limit windows backed by local-day usage (DeepSeek Harness) roll
+	// over at local midnight. Probe shortly after midnight instead of waiting
+	// for the next 10-minute tick so the displayed daily figures refresh right away.
+	rateLimitMidnightGrace = 5 * time.Second
 )
+
+func durationUntilNextLocalMidnight(now time.Time) time.Duration {
+	next := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location()).Add(rateLimitMidnightGrace)
+	d := next.Sub(now)
+	if d < time.Second {
+		return time.Second
+	}
+	return d
+}
 
 type rateLimitProbeTarget struct {
 	key        string
@@ -204,6 +217,9 @@ func (d *Daemon) collectRateLimitProbeTargets(ctx context.Context) []rateLimitPr
 	byKey := make(map[string]*rateLimitProbeTarget)
 	var order []string
 	for _, id := range ids {
+		if !d.runtimeHasActiveAgent(id) {
+			continue
+		}
 		rt := d.findRuntime(id)
 		if rt == nil || !agent.SupportsRateLimitProbe(rt.Provider) {
 			continue
@@ -318,13 +334,24 @@ func (d *Daemon) rateLimitProbeLoop(ctx context.Context) {
 	d.probeRateLimitsRound(ctx, state)
 	ticker := time.NewTicker(rateLimitProbeInterval)
 	defer ticker.Stop()
+	midnight := time.NewTimer(durationUntilNextLocalMidnight(time.Now()))
+	defer midnight.Stop()
+	var kickCh <-chan struct{}
+	if d.rateLimitProbeKick != nil {
+		kickCh = d.rateLimitProbeKick
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			d.probeRateLimitsRound(ctx, state)
+		case <-midnight.C:
+			d.probeRateLimitsRound(ctx, state)
+			midnight.Reset(durationUntilNextLocalMidnight(time.Now()))
 		case <-runtimeSetCh:
+			d.probeRateLimitsRound(ctx, state)
+		case <-kickCh:
 			d.probeRateLimitsRound(ctx, state)
 		}
 	}

@@ -494,7 +494,7 @@ type Config struct {
 }
 
 // New creates a Backend for the given agent type.
-// Supported types: "claude", "codebuddy", "codex", "copilot", "opencode", "codearts", "deveco", "openclaw", "hermes", "pi", "cursor", "kimi", "reasonix", "dsh", "kiro", "antigravity", "qoder", "qoderclicn", "traecli", "grok", "qwen", "qwenpaw", "mcode", "muse".
+// Supported types: "claude", "codebuddy", "codex", "copilot", "opencode", "codearts", "deveco", "openclaw", "hermes", "pi", "cursor", "kimi", "reasonix", "dsh", "kiro", "antigravity", "qoder", "qoderclicn", "traecli", "grok", "doubao", "qwen", "qwenpaw", "mcode", "muse".
 //
 // SupportedTypes is the canonical whitelist of agent types eligible to back a
 // custom runtime profile. It MUST stay in lockstep with the
@@ -503,8 +503,8 @@ type Config struct {
 // add deveco, migration 179 to add grok, migration 202 to add qwen,
 // migration 242 to add qoderclicn, migration 253 to add qwenpaw,
 // migration 254 to add reasonix, migration 313 to add dsh, migration 342 to
-// add mcode, migration 370 to add dim, migration 403 to add zeroclaw, and
-// migration 441 to add codearts): a custom runtime profile may
+// add mcode, migration 370 to add dim, migration 403 to add zeroclaw,
+// migration 441 to add codearts, and migration 1059 to add doubao): a custom runtime profile may
 // only be based on a backend Multica officially supports.
 // qoder and qoderclicn share the same ACP backend; keeping both provider keys
 // lets the daemon auto-detect and register the international and China-region
@@ -534,6 +534,7 @@ var SupportedTypes = []string{
 	"qoderclicn",
 	"traecli",
 	"grok",
+	"doubao",
 	"qwen",
 	"qwenpaw",
 	"droid",
@@ -545,6 +546,7 @@ var SupportedTypes = []string{
 	"zeroclaw",
 	"museapp",
 	"zcode",
+	"workbuddy",
 }
 
 // IsSupportedType reports whether agentType is in the SupportedTypes whitelist.
@@ -608,7 +610,7 @@ func New(agentType string, cfg Config) (Backend, error) {
 	switch agentType {
 	case "claude":
 		return &claudeBackend{cfg: cfg}, nil
-	case "codebuddy":
+	case "codebuddy", "workbuddy":
 		return &codebuddyBackend{cfg: cfg}, nil
 	case "codex":
 		return &codexBackend{cfg: cfg}, nil
@@ -646,6 +648,8 @@ func New(agentType string, cfg Config) (Backend, error) {
 		return &traecliBackend{cfg: cfg}, nil
 	case "grok":
 		return &grokBackend{cfg: cfg}, nil
+	case "doubao":
+		return &doubaoBackend{cfg: cfg}, nil
 	case "qwen":
 		return &qwenBackend{cfg: cfg}, nil
 	case "qwenpaw":
@@ -691,6 +695,7 @@ var launchHeaders = map[string]string{
 	"antigravity": "agy -p (non-interactive)",
 	"claude":      "claude (stream-json)",
 	"codebuddy":   "codebuddy (stream-json)",
+	"workbuddy":   "workbuddy (stream-json)",
 	"codex":       "codex app-server",
 	"copilot":     "copilot (json)",
 	"cursor":      "cursor-agent (stream-json)",
@@ -708,6 +713,7 @@ var launchHeaders = map[string]string{
 	"qoderclicn":  "qoderclicn --acp",
 	"traecli":     "traecli acp serve",
 	"grok":        "grok agent stdio",
+	"doubao":      "doubao acp serve",
 	"qwen":        "qwen -p (stream-json)",
 	"qwenpaw":     "qwenpaw acp",
 	"droid":       "droid exec (stream-json)",

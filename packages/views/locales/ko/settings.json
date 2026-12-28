@@ -730,6 +730,7 @@
       "preferences": "환경설정",
       "appearance": "모양",
       "shortcuts": "단축키",
+"vpn": "VPN 프록시",
       "issue": "태스크",
       "notifications": "알림",
       "tokens": "API 토큰",

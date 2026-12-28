@@ -5,6 +5,7 @@
 
 export type RuntimeHealth =
   | "online" // green — within heartbeat threshold
+  | "idle" // muted — daemon reachable but no active agent uses this runtime
   | "recently_lost" // amber — offline < 5 minutes (likely transient)
   | "offline" // grey — offline 5 minutes ~ 6 days
   | "long_offline"; // destructive — offline beyond 6 days

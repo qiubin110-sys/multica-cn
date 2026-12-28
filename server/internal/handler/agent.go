@@ -1969,6 +1969,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	actorType, actorID := h.resolveActor(r, ownerID, workspaceID)
 	h.publish(protocol.EventAgentCreated, workspaceID, actorType, actorID, map[string]any{"agent": broadcastAgentResponse(resp)})
+	h.notifyWorkspaceAgentsChanged(r.Context(), wsUUID)
 
 	obsmetrics.RecordEvent(h.Analytics, h.Metrics, analytics.AgentCreated(
 		ownerID,
@@ -2919,6 +2920,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	userID := requestUserID(r)
 	actorType, actorID := h.resolveActor(r, userID, uuidToString(updated.WorkspaceID))
 	h.publish(protocol.EventAgentStatus, uuidToString(updated.WorkspaceID), actorType, actorID, map[string]any{"agent": broadcastAgentResponse(resp)})
+	h.notifyWorkspaceAgentsChanged(r.Context(), updated.WorkspaceID)
 	// Workspace admins / non-owner members pass canManageAgent for legitimate
 	// admin actions (e.g. bulk reassigning agents off a leaving member's
 	// runtime), but they must not learn more from the mutation response than
@@ -3211,6 +3213,7 @@ func (h *Handler) ArchiveAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	actorType, actorID := h.resolveActor(r, userID, wsID)
 	h.publish(protocol.EventAgentArchived, wsID, actorType, actorID, map[string]any{"agent": broadcastAgentResponse(resp)})
+	h.notifyWorkspaceAgentsChanged(r.Context(), archived.WorkspaceID)
 	h.redactAgentMutationResponse(r, archived, actorType, userID, &resp)
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -3252,6 +3255,7 @@ func (h *Handler) RestoreAgent(w http.ResponseWriter, r *http.Request) {
 	userID := requestUserID(r)
 	actorType, actorID := h.resolveActor(r, userID, wsID)
 	h.publish(protocol.EventAgentRestored, wsID, actorType, actorID, map[string]any{"agent": broadcastAgentResponse(resp)})
+	h.notifyWorkspaceAgentsChanged(r.Context(), restored.WorkspaceID)
 	h.redactAgentMutationResponse(r, restored, actorType, userID, &resp)
 	writeJSON(w, http.StatusOK, resp)
 }

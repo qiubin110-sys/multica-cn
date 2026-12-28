@@ -51,6 +51,10 @@ type AgentRuntimeResponse struct {
 	ProfileID *string `json:"profile_id"`
 	// MaxConcurrentTasks caps tasks running at once across every agent bound
 	// to this runtime (GitHub #9626); null means no runtime-wide cap.
+	// ActiveAgentCount is the number of non-archived user agents currently
+	// bound to this runtime. Zero means the runtime is dormant: the daemon
+	// pauses health/quota probes and the UI shows it as "no active agents".
+	ActiveAgentCount   int     `json:"active_agent_count"`
 	MaxConcurrentTasks *int32  `json:"max_concurrent_tasks"`
 	LastSeenAt         *string `json:"last_seen_at"`
 	CreatedAt          string  `json:"created_at"`
@@ -198,6 +202,52 @@ func (h *Handler) GetRuntimeTaskActivity(w http.ResponseWriter, r *http.Request)
 		resp[i] = HourlyActivity{Hour: int(row.Hour), Count: int(row.Count)}
 	}
 
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// RuntimeTaskUsageResponse is one (date, agent, model) bucket of tasks that
+// actually ran on this runtime. Providers whose CLI does not report token
+// usage (Doubao) use this runtime-scoped activity instead of account-wide
+// points, so "when / by agent / by model" stays true to this runtime.
+type RuntimeTaskUsageResponse struct {
+	Date            string `json:"date"`
+	AgentID         string `json:"agent_id"`
+	Model           string `json:"model"`
+	TaskCount       int32  `json:"task_count"`
+	DurationSeconds int64  `json:"duration_seconds"`
+}
+
+// GetRuntimeTaskUsage returns daily task-run aggregates for a runtime since
+// the cutoff window. Scoped to tasks executed by this runtime only.
+func (h *Handler) GetRuntimeTaskUsage(w http.ResponseWriter, r *http.Request) {
+	runtimeID := chi.URLParam(r, "runtimeId")
+	rt, _, ok := h.requireRuntimeReadAccess(w, r, obsmetrics.RuntimeLookupSourceRuntimeAPI, runtimeID)
+	if !ok {
+		return
+	}
+
+	viewTZ := h.resolveViewingTZ(r)
+	since := parseSinceParamInTZ(r, 180, viewTZ)
+	rows, err := h.Queries.ListRuntimeTaskUsageDaily(r.Context(), db.ListRuntimeTaskUsageDailyParams{
+		RuntimeID: rt.ID,
+		Tz:        viewTZ,
+		Since:     since,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list task usage")
+		return
+	}
+
+	resp := make([]RuntimeTaskUsageResponse, len(rows))
+	for i, row := range rows {
+		resp[i] = RuntimeTaskUsageResponse{
+			Date:            row.Date.Time.Format("2006-01-02"),
+			AgentID:         uuidToString(row.AgentID),
+			Model:           row.Model,
+			TaskCount:       row.TaskCount,
+			DurationSeconds: row.DurationSeconds,
+		}
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -686,7 +736,16 @@ func (h *Handler) UpdateAgentRuntime(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, http.StatusOK, runtimeToResponse(rt))
+	writeJSON(w, http.StatusOK, h.runtimeToResponseWithActive(r.Context(), rt))
+}
+
+func (h *Handler) runtimeToResponseWithActive(ctx context.Context, rt db.AgentRuntime) AgentRuntimeResponse {
+	resp := runtimeToResponse(rt)
+	counts, err := h.activeAgentCountByRuntime(ctx, uuidToString(rt.WorkspaceID))
+	if err == nil {
+		resp.ActiveAgentCount = counts[uuidToString(rt.ID)]
+	}
+	return resp
 }
 
 // updateRuntimeMaxConcurrentTasks writes the runtime-wide cap and then waits
@@ -1329,7 +1388,7 @@ func (h *Handler) RevokeRuntimeWorkspaceAccess(w http.ResponseWriter, r *http.Re
 	)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"runtime":           runtimeToResponse(updated),
+		"runtime":           h.runtimeToResponseWithActive(r.Context(), updated),
 		"agents_unbound":    len(result.UnboundAgents),
 		"tasks_cancelled":   len(result.CancelledTasks),
 		"autopilots_paused": len(result.PausedAutopilots),
@@ -1373,11 +1432,37 @@ func (h *Handler) ListAgentRuntimes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := make([]AgentRuntimeResponse, len(runtimes))
+	activeByRuntime, countErr := h.activeAgentCountByRuntime(r.Context(), workspaceID)
+	if countErr != nil {
+		slog.Warn("list agent runtimes: active agent count unavailable", "error", countErr, "workspace_id", workspaceID)
+	}
 	for i, rt := range runtimes {
 		resp[i] = runtimeToResponse(rt)
+		if countErr == nil {
+			resp[i].ActiveAgentCount = activeByRuntime[uuidToString(rt.ID)]
+		}
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// activeAgentCountByRuntime counts non-archived user agents per runtime in a
+// workspace. ListAgents already applies the "kind = 'user' AND archived_at IS
+// NULL" filter, which is the same population the runtime usage panel treats as
+// active. Query errors are returned so callers can avoid reporting a bogus 0.
+func (h *Handler) activeAgentCountByRuntime(ctx context.Context, workspaceID string) (map[string]int, error) {
+	agents, err := h.Queries.ListAgents(ctx, parseUUID(workspaceID))
+	if err != nil {
+		return nil, err
+	}
+	counts := make(map[string]int, len(agents))
+	for _, a := range agents {
+		if !a.RuntimeID.Valid {
+			continue
+		}
+		counts[uuidToString(a.RuntimeID)]++
+	}
+	return counts, nil
 }
 
 // DeleteAgentRuntime deletes a runtime after permission and dependency checks.

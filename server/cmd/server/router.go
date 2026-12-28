@@ -2180,6 +2180,17 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					// The payload is names and transports only; the stored
 					// entries are write-only.
 					r.Get("/mcp-servers", h.ListWorkspaceMcpServers)
+					// Machine-local VPN integration edited from Settings → VPN Proxy.
+					// Member-visible on purpose: each user may point Multica at their own
+					// local VPN client without needing workspace admin rights.
+					r.Route("/local-vpn", func(r chi.Router) {
+						r.Use(handler.RequireHumanActor)
+						r.Get("/", h.GetLocalVPNSettings)
+						r.Put("/", h.UpdateLocalVPNSettings)
+						r.Post("/start", h.StartLocalVPN)
+						r.Post("/stop", h.StopLocalVPN)
+						r.Post("/browse", h.BrowseLocalVPNExecutable)
+					})
 					// Installed Plugins are member-visible so a member can
 					// see what is mounted in their workspace and which scopes
 					// it holds; install / configure / remove stay admin-only.
@@ -2914,6 +2925,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Route("/{id}", func(r chi.Router) {
 					r.Get("/", h.GetAgent)
 					r.Put("/", h.UpdateAgent)
+					r.Delete("/", h.DeleteAgent)
 					r.Get("/apps", h.ListAgentApps)
 					r.With(handler.RequireHumanActor).Put("/apps", h.UpdateAgentApps)
 					r.Post("/archive", h.ArchiveAgent)
@@ -3008,7 +3020,16 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Get("/usage/by-agent", h.GetRuntimeUsageByAgent)
 					r.Get("/usage/by-hour", h.GetRuntimeUsageByHour)
 					r.Get("/rate-limits", h.GetRuntimeRateLimits)
+					// Platform-driven one-time Doubao browser login for the
+					// package-credit quota probe (agent settings → 豆包账号).
+					r.Get("/doubao-account", h.GetDoubaoAccount)
+					r.Post("/doubao-account/login", h.StartDoubaoAccountLogin)
+					// Platform-driven WorkBuddy web login (scan/confirm) for the
+					// points balance and CLI auth file (agent settings → WorkBuddy 账号).
+					r.Get("/workbuddy-account", h.GetWorkBuddyAccount)
+					r.Post("/workbuddy-account/login", h.StartWorkBuddyAccountLogin)
 					r.Get("/activity", h.GetRuntimeTaskActivity)
+					r.Get("/activity-usage", h.GetRuntimeTaskUsage)
 					r.Get("/restart", h.RuntimeRestart)
 					r.Post("/restart", h.RuntimeRestart)
 					r.Post("/restart/{restartId}/cancel", h.RuntimeRestart)

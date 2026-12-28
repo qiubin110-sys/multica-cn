@@ -99,6 +99,7 @@ type ModelEntry struct {
 	Label                               string             `json:"label"`
 	Provider                            string             `json:"provider,omitempty"`
 	Default                             bool               `json:"default,omitempty"`
+	Multiplier                          string             `json:"multiplier,omitempty"`
 	Thinking                            *ModelThinking     `json:"thinking,omitempty"`
 	ServiceTiers                        []ModelServiceTier `json:"service_tiers,omitempty"`
 	SupportsExplicitStandardServiceTier bool               `json:"supports_explicit_standard_service_tier,omitempty"`

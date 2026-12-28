@@ -38,6 +38,8 @@ lock-in.
 
 **English | [简体中文](README.zh.md) | [日本語](README.ja.md) | [Português (Brasil)](README.pt-BR.md)**
 
+> **Multica CN branch**: This is an unofficial China-focused fork based on [multica-ai/multica](https://github.com/multica-ai/multica). It adds better support for Chinese AI runtimes (Doubao Work, WorkBuddy, DeepSeek Harness), unified runtime usage/points panels, active-agent gated health probes, native voice input, and local VPN proxy settings for self-hosted/local deployments. See [MULTICA_CN.md](MULTICA_CN.md) for details.
+
 </div>
 
 <p align="center">

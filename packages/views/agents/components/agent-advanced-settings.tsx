@@ -30,6 +30,8 @@ import { McpConfigTab } from "./tabs/mcp-config-tab";
 import { AgentAppsTab } from "./tabs/agent-apps-tab";
 import { QoderAgentTab } from "./tabs/qoder-agent-tab";
 import { RuntimeConfigTab } from "./tabs/runtime-config-tab";
+import { DoubaoAccountCard } from "./doubao-account-card";
+import { WorkBuddyAccountCard } from "./workbuddy-account-card";
 import { AgentLifecycleSection } from "./agent-lifecycle-section";
 import { AgentDetailInspector } from "./agent-detail-inspector";
 import { AgentAccessSettings } from "./agent-access-settings";
@@ -37,6 +39,8 @@ import { useT } from "../../i18n";
 
 export type AdvancedSection =
   | "general"
+  | "doubao_account"
+  | "workbuddy_account"
   | "access"
   | "env"
   | "custom_args"
@@ -47,6 +51,8 @@ export type AdvancedSection =
 
 type SectionLabelKey =
   | "general"
+  | "doubao_account"
+  | "workbuddy_account"
   | "access"
   | "environment"
   | "custom_args"
@@ -60,6 +66,8 @@ type SectionDef = { id: AdvancedSection; labelKey: SectionLabelKey };
 
 const SETTINGS_SECTIONS: SectionDef[] = [
   { id: "general", labelKey: "general" },
+  { id: "doubao_account", labelKey: "doubao_account" },
+  { id: "workbuddy_account", labelKey: "workbuddy_account" },
   { id: "access", labelKey: "access" },
   { id: "env", labelKey: "environment" },
   { id: "custom_args", labelKey: "custom_args" },
@@ -128,6 +136,8 @@ export function AgentAdvancedSettings({
   const settingsSections = useMemo(
     () =>
       SETTINGS_SECTIONS.filter((item) => {
+        if (item.id === "doubao_account") return runtime?.provider === "doubao";
+        if (item.id === "workbuddy_account") return runtime?.provider === "workbuddy";
         if (qoderRuntime) return item.id !== "env" && item.id !== "custom_args";
         // Env is the only section backed by a secret-bearing endpoint.
         // GET/PUT /api/agents/{id}/env admits the agent owner or a workspace
@@ -281,6 +291,18 @@ export function AgentAdvancedSettings({
                           />
                         ) : null
                       }
+                    />
+                  )}
+                  {active.id === "doubao_account" && runtime && (
+                    <DoubaoAccountCard
+                      runtimeId={runtime.id}
+                      canEdit={canEdit}
+                    />
+                  )}
+                  {active.id === "workbuddy_account" && runtime && (
+                    <WorkBuddyAccountCard
+                      runtimeId={runtime.id}
+                      canEdit={canEdit}
                     />
                   )}
                   {active.id === "access" && (

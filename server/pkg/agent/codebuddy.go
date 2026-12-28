@@ -93,13 +93,25 @@ func buildCodebuddyArgs(opts ExecOptions, logger *slog.Logger) []string {
 	return args
 }
 
+func (b *codebuddyBackend) providerName() string {
+	if b.cfg.provider == "workbuddy" {
+		return "workbuddy"
+	}
+	return "codebuddy"
+}
+
 func (b *codebuddyBackend) Execute(ctx context.Context, prompt string, opts ExecOptions) (*Session, error) {
+	provider := b.providerName()
 	execPath := b.cfg.ExecutablePath
 	if execPath == "" {
-		execPath = "codebuddy"
+		if provider == "workbuddy" {
+			execPath = "workbuddy"
+		} else {
+			execPath = "codebuddy"
+		}
 	}
 	if _, err := exec.LookPath(execPath); err != nil {
-		return nil, fmt.Errorf("codebuddy executable not found at %q: %w", execPath, err)
+		return nil, fmt.Errorf("%s executable not found at %q: %w", provider, execPath, err)
 	}
 
 	timeout := opts.Timeout
@@ -335,7 +347,7 @@ func (b *codebuddyBackend) Execute(ctx context.Context, prompt string, opts Exec
 			completionGuardError = "codebuddy emitted a background task system event; Multica-managed runs require foreground execution (set CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS=1)"
 		}
 		finalStatus, finalOutput, finalError := finalizeStreamResult(
-			"codebuddy",
+			provider,
 			timeout,
 			runCtx.Err(),
 			writeErr,
@@ -364,11 +376,11 @@ func (b *codebuddyBackend) Execute(ctx context.Context, prompt string, opts Exec
 		// rejection phrases often land only on stderr (mirror Claude MUL-4966).
 		stderrTail := stderrBuf.Tail()
 		if finalError != "" {
-			finalError = withAgentStderr(finalError, "codebuddy", stderrTail)
+			finalError = withAgentStderr(finalError, provider, stderrTail)
 		}
 		// Context shutdown closes stdout itself; exclude that read error.
 		observation := streamProtocolObservation{
-			provider:                   "codebuddy",
+			provider:                   provider,
 			cliVersion:                 b.cfg.CLIVersion,
 			model:                      opts.Model,
 			exitCode:                   streamProcessExitCode(exitErr),
@@ -389,7 +401,7 @@ func (b *codebuddyBackend) Execute(ctx context.Context, prompt string, opts Exec
 			finalError = codebuddyFailureDiagnostic(finalError, observation, countedStdout.bytes, stderrBuf.TotalBytes())
 		}
 
-		b.cfg.Logger.Info("codebuddy finished", "pid", cmd.Process.Pid, "status", finalStatus, "duration", duration.Round(time.Millisecond).String())
+		b.cfg.Logger.Info(provider+" finished", "pid", cmd.Process.Pid, "status", finalStatus, "duration", duration.Round(time.Millisecond).String())
 
 		resumeRejected := resumeWasRejected(opts.ResumeSessionID, sessionID, finalStatus == "failed", finalError, stderrTail)
 		reportedSessionID := resolveSessionID(opts.ResumeSessionID, sessionID, finalStatus == "failed", finalError, stderrTail)

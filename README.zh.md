@@ -37,6 +37,8 @@ Multica 把团队已经在用的 Antigravity、Claude Code、Codex 等 Coding Ag
 
 **[English](README.md) | 简体中文 | [日本語](README.ja.md) | [Português (Brasil)](README.pt-BR.md)**
 
+> **Multica CN 分支**：这是基于 [multica-ai/multica](https://github.com/multica-ai/multica) 的非官方中国本地化分支，更适合中国大陆用户在本机或私有环境使用。已接入豆包工作、WorkBuddy 等国内运行时，统一用量/积分面板，按活跃智能体门控探活，并支持平台原生语音输入和本机 VPN 代理设置。详情见 [MULTICA_CN.md](MULTICA_CN.md)。
+
 </div>
 
 <p align="center">

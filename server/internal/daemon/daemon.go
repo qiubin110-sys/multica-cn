@@ -609,6 +609,14 @@ type Daemon struct {
 	profileLaunchSpecs map[string]profileLaunchSpec
 	reloading          sync.Mutex         // prevents concurrent workspace syncs
 	runtimeSet         *runtimeSetWatcher // multi-subscriber pub/sub for runtime-set changes
+	// activeInfoKnown is true once a server response carries the active-agent
+	// projection (non-nil active runtime/provider arrays). When true, only
+	// providers/runtimes with at least one non-archived bound agent are probed.
+	// Guarded by mu.
+	activeInfoKnown    bool
+	activeProviders    map[string]struct{}
+	activeRuntimeIDs   map[string]struct{}
+	rateLimitProbeKick chan struct{}
 
 	// lifecycleCtx is the context Run was handed, kept so background work that
 	// must outlive a single probe round — the DSH profile install — is tied to
@@ -623,6 +631,14 @@ type Daemon struct {
 	// running. Read when a verdict becomes an offline reason, so the server can
 	// tell "wait, this resolves itself" from "a human has to act".
 	dshInstallInFlight atomic.Bool
+
+	// dshNoCredential records the last DSH catalog probe verdict: true when
+	// `dsh --profile multica --list-models` listed zero models (no usable model
+	// credential), false once it lists models again. Read by
+	// startupMayProceedWithoutRuntimes so a deployment whose only un-gated
+	// provider is a credential-less dsh keeps its daemon alive instead of
+	// exiting with "no agent runtimes could be registered".
+	dshNoCredential atomic.Bool
 
 	// dshInstallWaits are the runtime rows taken offline while an automatic
 	// profile install was still running, so their stated cause claims the wait
@@ -713,6 +729,12 @@ type Daemon struct {
 	// apply takes, which is what totally orders "record the verdict" against
 	// "apply a response" instead of merely narrowing the window between them.
 	demotedProviders map[string]demotionRecord // provider -> the evidence that condemned it and when
+
+	// vpnGate keeps overseas agent CLIs (codex / grok / antigravity by default)
+	// offline while the local VPN listener is down, and brings them back only
+	// after a single egress probe through the proxy passes once the VPN comes
+	// up. See vpngate.go. Zero value = gate disabled.
+	vpnGate vpnGateState
 
 	// condemnedSince is when each provider was FIRST observed to be in a
 	// condemnable state, keyed "<verdict>:<provider>" by condemnedKey, for the
@@ -1018,6 +1040,7 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 		profileLaunchSpecs:          make(map[string]profileLaunchSpec),
 		runtimeSet:                  newRuntimeSetWatcher(),
 		agentDiscoveryKick:          make(chan struct{}, 1),
+		rateLimitProbeKick:          make(chan struct{}, 1),
 		agentVersions:               make(map[string]string),
 		skippedAgents:               make(map[string]string),
 		resolvedPaths:               make(map[string]healedAgent),
@@ -1212,7 +1235,7 @@ func (d *Daemon) recordBuiltinVersionsSent(workspaceID string, runtimes []map[st
 		// deregistered, so recording what the payload carried would tell the
 		// refresh path the server holds a version for a provider that is on its
 		// way offline — and demoteBelowMinimumRuntimes just deleted that entry.
-		if d.providerDemotedLocked(provider) {
+		if d.providerHeldOfflineLocked(provider) {
 			continue
 		}
 		ws.builtinVersions[provider] = version
@@ -1766,7 +1789,7 @@ func (d *Daemon) applyRegisterResponseInPlace(workspaceID string, resp *Register
 	newIDSet := make(map[string]struct{}, len(resp.Runtimes))
 	rejected := make(map[string]struct{})
 	for _, rt := range resp.Runtimes {
-		if rt.ProfileID == "" && d.providerDemotedLocked(rt.Provider) {
+		if rt.ProfileID == "" && d.providerHeldOfflineLocked(rt.Provider) {
 			rejected[rt.ID] = struct{}{}
 			droppedIDs = append(droppedIDs, rt.ID)
 			continue
@@ -1885,7 +1908,7 @@ func (d *Daemon) mergeBuiltinRegisterResponse(workspaceID string, resp *Register
 		// Both run under d.mu, so the two are totally ordered — see the same
 		// guard in applyRegisterResponseInPlace. The caller deregisters the row
 		// the server upserted back.
-		if d.providerDemotedLocked(rt.Provider) {
+		if d.providerHeldOfflineLocked(rt.Provider) {
 			revived.add(d, rt.ID, rt.Provider)
 			continue
 		}
@@ -1930,6 +1953,16 @@ func (d *Daemon) mergeBuiltinRegisterResponse(workspaceID string, resp *Register
 func (d *Daemon) providerDemotedLocked(provider string) bool {
 	_, demoted := d.demotedProviders[provider]
 	return demoted
+}
+
+// providerHeldOfflineLocked reports whether provider must stay offline: either
+// it is demoted (unusable CLI on disk) or the VPN gate currently blocks it
+// (local VPN down / egress probe not passed). The register-response apply paths
+// consult this instead of providerDemotedLocked so a register sent before the
+// VPN dropped can never revive the provider, and the VPN gate and the apply
+// share the same total order through d.mu.
+func (d *Daemon) providerHeldOfflineLocked(provider string) bool {
+	return d.providerDemotedLocked(provider) || d.vpnGate.isBlocked(provider)
 }
 
 // demotedOfflineReasonLocked returns the structured cause recorded for a
@@ -2424,6 +2457,10 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 	// invariant (renew first) is enforced at one site instead of
 	// scattered into Run, and tests can exercise the failure paths
 	// without the full Run setup.
+	// VPN gate: decide initial blocked set BEFORE the first registration so a
+	// daemon started with the VPN down never registers gated runtimes online
+	// (even briefly).
+	d.initVPNGate()
 	if err := d.preflightAuth(ctx); err != nil {
 		return err
 	}
@@ -2454,6 +2491,9 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 	// workspace sync loop because that one runs on a thirty-minute consistency
 	// interval — far too slow for "install a CLI, see it under Runtimes".
 	go d.agentDiscoveryLoop(ctx)
+	// VPN gate: watches the local VPN listener and drives the gated (overseas)
+	// providers' online/offline state. No-op unless MULTICA_VPN_GATE is on.
+	go d.vpnGateLoop(ctx)
 
 	taskWakeups := make(chan taskWakeup, 256)
 	go d.taskWakeupLoop(ctx, taskWakeups)
@@ -2539,6 +2579,100 @@ func (d *Daemon) allRuntimeIDs() []string {
 		ids = append(ids, ws.runtimeIDs...)
 	}
 	return ids
+}
+
+// updateActiveRuntimeHints records the server's active-agent projection.
+// Legacy servers omit both fields (nil), which leaves probes enabled for every
+// provider. A successful empty array is meaningful: it pauses probes until an
+// agent is created or restored. Returns true when the gating set changed.
+func (d *Daemon) updateActiveRuntimeHints(infos map[string]WorkspaceInfo) bool {
+	known := false
+	providers := make(map[string]struct{})
+	runtimeIDs := make(map[string]struct{})
+	for _, info := range infos {
+		if info.ActiveRuntimeIDs == nil && info.ActiveProviders == nil {
+			continue
+		}
+		known = true
+		for _, id := range info.ActiveRuntimeIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				runtimeIDs[id] = struct{}{}
+			}
+		}
+		for _, provider := range info.ActiveProviders {
+			if provider = strings.ToLower(strings.TrimSpace(provider)); provider != "" {
+				providers[provider] = struct{}{}
+			}
+		}
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	changed := d.activeInfoKnown != known ||
+		!sameStringSet(d.activeProviders, providers) ||
+		!sameStringSet(d.activeRuntimeIDs, runtimeIDs)
+	d.activeInfoKnown = known
+	d.activeProviders = providers
+	d.activeRuntimeIDs = runtimeIDs
+	return changed
+}
+
+func sameStringSet(a, b map[string]struct{}) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key := range a {
+		if _, ok := b[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// activeProviderFilter returns nil when the server has not reported active
+// agents (legacy compatibility), otherwise the lower-cased active built-in
+// provider set.
+func (d *Daemon) activeProviderFilter() map[string]struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.activeInfoKnown {
+		return nil
+	}
+	out := make(map[string]struct{}, len(d.activeProviders))
+	for provider := range d.activeProviders {
+		out[provider] = struct{}{}
+	}
+	return out
+}
+
+func (d *Daemon) providerIsActive(provider string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.activeInfoKnown {
+		return true
+	}
+	_, ok := d.activeProviders[strings.ToLower(strings.TrimSpace(provider))]
+	return ok
+}
+
+func (d *Daemon) runtimeHasActiveAgent(runtimeID string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.activeInfoKnown {
+		return true
+	}
+	_, ok := d.activeRuntimeIDs[runtimeID]
+	return ok
+}
+
+func (d *Daemon) kickRateLimitProbe() {
+	if d.rateLimitProbeKick == nil {
+		return
+	}
+	select {
+	case d.rateLimitProbeKick <- struct{}{}:
+	default:
+	}
 }
 
 // findRuntime looks up a Runtime by its ID.
@@ -2689,6 +2823,21 @@ const (
 	// live runtime offline over it is a destructive answer to a version
 	// question. It stops a fresh registration and nothing more.
 	builtinProbeIncompatibleProfile
+	// builtinProbeDshNoCredential: the DSH Multica profile is installed and
+	// answers `--probe`, but its model catalog is empty — there is no model
+	// credential the profile can use (no DEEPSEEK_API_KEY, no usable account
+	// login). Every task would fail at launch with MISSING_CREDENTIAL, so the
+	// runtime must not be advertised as online. Deterministic while the
+	// credential stays absent; cleared automatically once a probe sees models.
+	builtinProbeDshNoCredential
+	// builtinProbeNotLoggedIn: the CLI runs and reports a version, but its own
+	// account/model check says there is no usable signed-in account
+	// (codex login status → not logged in; grok models → not authenticated;
+	// agy models → no models). Every task would fail on credentials, so the
+	// runtime must not be advertised as online. Deterministic while the state
+	// stays; cleared automatically once a probe sees a signed-in account.
+	// Overseas providers only reach this check after the VPN gate opened.
+	builtinProbeNotLoggedIn
 )
 
 // demotableBuiltinProbeVerdict reports whether a verdict may take a LIVE
@@ -2710,7 +2859,7 @@ const (
 // learned this round.
 func demotableBuiltinProbeVerdict(verdict builtinProbeVerdict) bool {
 	switch verdict {
-	case builtinProbeBelowMinimum, builtinProbeProtocolSkew, builtinProbeNotExecutable, builtinProbeMissingProfile, builtinProbeProfileMigration:
+	case builtinProbeBelowMinimum, builtinProbeProtocolSkew, builtinProbeNotExecutable, builtinProbeMissingProfile, builtinProbeProfileMigration, builtinProbeDshNoCredential, builtinProbeNotLoggedIn:
 		return true
 	}
 	return false
@@ -2761,6 +2910,42 @@ const dshIncompatibleProfileReason = "the Multica runtime profile answers with a
 // deliberately not phrased as a version problem, which would send a reader
 // looking in the wrong place.
 const dshProbeFailedReason = "the DSH runtime profile probe returned no usable answer"
+
+// dshNoCredentialReason is the /health reason for a DSH profile whose model
+// catalog is empty: the bridge is healthy, but there is no credential any task
+// could run with. It names the check so a reader can reproduce it.
+const dshNoCredentialReason = "the DSH Multica profile has no usable model credential (dsh --profile multica --list-models lists zero models); sign in to DeepSeek Harness or provide DEEPSEEK_API_KEY so the profile lists at least one model"
+
+// dshModelListFailedReason is the transient counterpart: `--list-models` gave
+// no usable answer, which says nothing about the credential.
+const dshModelListFailedReason = "the DSH model catalog probe returned no usable answer"
+
+// providerAccountProbeFailedReason is the transient counterpart of the account
+// availability probe: the CLI gave no usable answer, which says nothing about
+// whether it is logged in.
+const providerAccountProbeFailedReason = "the CLI account availability probe returned no usable answer"
+
+// providerNotLoggedInReason turns an account-probe verdict into the /health
+// and log reason, naming the exact check and the repair command per provider.
+func providerNotLoggedInReason(provider, detail string) string {
+	var reason string
+	switch provider {
+	case "codex":
+		reason = "Codex CLI has no signed-in account (codex login status reports not logged in); run `codex login` and sign in"
+	case "grok":
+		reason = "Grok CLI has no signed-in account (grok models reports not authenticated); run `grok login` and sign in"
+	case "antigravity":
+		reason = "Antigravity CLI has no signed-in account (agy models listed no models); run `agy login` and sign in"
+	case "doubao":
+		reason = "豆包工作 CLI 未登录或没有可用模型（doubao auth status / model list 未通过）；请运行 `doubao login` 完成登录"
+	default:
+		reason = fmt.Sprintf("%s CLI has no signed-in account (its own account check failed); sign in with the CLI", provider)
+	}
+	if detail != "" {
+		reason += " [" + detail + "]"
+	}
+	return reason
+}
 
 // runtimeVerdict is one provider's confirmed verdict: the human reason that
 // goes to /health and the daemon log, plus — when the cause is one the user has
@@ -3027,6 +3212,82 @@ probeLoop:
 				}
 				continue
 			}
+			// The profile answers `--probe`, but that only proves the bridge
+			// speaks the protocol. Without a model credential the profile lists
+			// zero models and every task fails at launch with
+			// MISSING_CREDENTIAL — so the catalog is what decides whether this
+			// runtime may be advertised as online at all.
+			catalog := probeDshModelCatalog(ctx, resolved.Path)
+			switch catalog.verdict {
+			case dshCatalogOK:
+				d.dshNoCredential.Store(false)
+			case dshCatalogEmpty:
+				d.dshNoCredential.Store(true)
+				d.logger.Warn("skip registering runtime: DSH has no usable model credential",
+					"name", name, "path", resolved.Path, "error", dshNoCredentialReason)
+				return builtinProbeResult{version: "", reason: dshNoCredentialReason, verdict: builtinProbeDshNoCredential}
+			default:
+				// Transient: the catalog probe gave no usable answer, which
+				// says nothing about the credential. Same retry-then-report
+				// path as the profile probe above.
+				transientReason = fmt.Sprintf("%s (DSH %s)", dshModelListFailedReason, dshDiagnosticOutput([]byte(version)))
+				if catalog.detail != "" {
+					transientReason += ": " + catalog.detail
+				}
+				lastErr = errors.New(transientReason)
+				if time.Since(startedAt) >= runtimeVersionProbeRetryWindow {
+					break probeLoop
+				}
+				if attempts < runtimeVersionProbeAttempts {
+					d.logger.Debug("dsh model catalog probe failed; retrying", "name", name, "attempt", attempts)
+				}
+				continue
+			}
+		}
+		// Availability probe for the remaining providers: the CLI runs (version
+		// above), so now ask its own account check whether it has a usable
+		// signed-in account / model catalog. Version alone only proves the
+		// binary starts — a CLI with no login would otherwise be advertised
+		// online and fail every task. Overseas providers only reach this line
+		// after vpnGate opened; domestic ones go straight here.
+		if name != "dsh" {
+			account := probeProviderAccount(ctx, name, resolved.Path)
+			switch account.verdict {
+			case accountProbeOK:
+			case accountProbeNotLoggedIn:
+				// WorkBuddy's login is driven inside the platform (agent
+				// settings → WorkBuddy 账号), which needs the runtime row to
+				// exist before the user can scan. Register it even before the
+				// platform login file is present; the WorkBuddy account card
+				// shows 未登录 until the scan completes and the quota probe
+				// then fills the points balance. Every other provider keeps
+				// the CLI-login gate below.
+				if name == "workbuddy" {
+					d.logger.Info("registering workbuddy runtime before in-platform account login",
+						"name", name, "path", resolved.Path)
+					break
+				}
+				reason := providerNotLoggedInReason(name, account.detail)
+				d.logger.Warn("skip registering runtime: CLI has no usable signed-in account",
+					"name", name, "path", resolved.Path, "error", reason)
+				return builtinProbeResult{version: version, reason: reason, verdict: builtinProbeNotLoggedIn}
+			default:
+				// Transient: the account probe gave no usable answer, which
+				// says nothing about the account. Same retry-then-report path
+				// as the version probe above.
+				transientReason = fmt.Sprintf("%s (CLI %s)", providerAccountProbeFailedReason, dshDiagnosticOutput([]byte(version)))
+				if account.detail != "" {
+					transientReason += ": " + account.detail
+				}
+				lastErr = errors.New(transientReason)
+				if time.Since(startedAt) >= runtimeVersionProbeRetryWindow {
+					break probeLoop
+				}
+				if attempts < runtimeVersionProbeAttempts {
+					d.logger.Debug("agent account probe returned no usable answer; retrying", "name", name, "attempt", attempts)
+				}
+				continue
+			}
 		}
 		d.setAgentVersion(name, version)
 		d.refreshHealedVersion(name, resolved.Path, version)
@@ -3106,6 +3367,19 @@ func (d *Daemon) probeMuseAppReceptionist(ctx context.Context) (string, string, 
 // Authoritative reconciliation must preserve unavailable providers' existing rows;
 // a transient probe failure is not evidence that a runtime should be demoted.
 func (d *Daemon) detectBuiltinRuntimes(ctx context.Context) ([]map[string]string, map[string]runtimeVerdict, map[string]string) {
+	return d.detectBuiltinRuntimesWithFilter(ctx, true)
+}
+
+// detectAllBuiltinRuntimes probes every installed built-in CLI regardless of
+// whether an active agent currently uses it. Registration/recovery paths use
+// this so runtime rows stay registered and selectable (heartbeats keep them
+// warm), while periodic health/quota/version refreshes use the active-only
+// variant above.
+func (d *Daemon) detectAllBuiltinRuntimes(ctx context.Context) ([]map[string]string, map[string]runtimeVerdict, map[string]string) {
+	return d.detectBuiltinRuntimesWithFilter(ctx, false)
+}
+
+func (d *Daemon) detectBuiltinRuntimesWithFilter(ctx context.Context, activeOnly bool) ([]map[string]string, map[string]runtimeVerdict, map[string]string) {
 	type detected struct {
 		name    string
 		version string
@@ -3123,7 +3397,16 @@ func (d *Daemon) detectBuiltinRuntimes(ctx context.Context) ([]map[string]string
 		g           errgroup.Group
 	)
 	g.SetLimit(runtimeVersionProbeConcurrency)
+	activeProviders := map[string]struct{}(nil)
+	if activeOnly {
+		activeProviders = d.activeProviderFilter()
+	}
 	for name, entry := range d.agents() {
+		if activeProviders != nil {
+			if _, ok := activeProviders[strings.ToLower(strings.TrimSpace(name))]; !ok {
+				continue
+			}
+		}
 		name, entry := name, entry
 		g.Go(func() error {
 			probe := d.probeBuiltinRuntime(ctx, name, entry)
@@ -3225,7 +3508,7 @@ func cloneRuntimeEntries(in []map[string]string) []map[string]string {
 // The caller must hold the workspace's register lock (withWorkspaceRegisterLock)
 // for this call, the apply, and the cleanup that follows it.
 func (d *Daemon) registerRuntimesForWorkspaceLocked(ctx context.Context, workspaceID string) (*RegisterResponse, string, map[string]string, error) {
-	builtins, belowMinimum, unavailable := d.detectBuiltinRuntimes(ctx)
+	builtins, belowMinimum, unavailable := d.detectAllBuiltinRuntimes(ctx)
 	resp, profileSig, err := d.registerRuntimesForWorkspaceBatchLocked(ctx, workspaceID, builtins)
 	return resp, profileSig, preserveProvidersFromProbe(unavailable, belowMinimum), err
 }
@@ -4793,8 +5076,9 @@ func (d *Daemon) preflightAuth(ctx context.Context) error {
 	for backoff := handoffRetryMin; ; backoff = min(backoff*2, handoffRetryMax) {
 		err := d.syncWorkspaces(ctx, false, d.listStartupWorkspaces)
 		if d.startupMayProceedWithoutRuntimes(err) {
-			d.logger.Warn("starting with no runtimes registered: an automatic DSH runtime profile install is still running; " +
-				"the runtime registers when it finishes")
+			d.logger.Warn("starting with no runtimes registered: every available provider is held offline locally " +
+				"(VPN gate, DSH credential check, or an automatic DSH runtime profile install in progress); " +
+				"runtimes register as soon as their condition clears")
 			return nil
 		}
 		if err == nil || ctx.Err() != nil || !d.cfg.HandoffSuccessor || isStartupRefusal(err) {
@@ -4834,20 +5118,36 @@ const (
 // startupMayProceedWithoutRuntimes reports whether a startup that registered
 // nothing may continue anyway.
 //
-// Exactly one situation qualifies: the daemon has just started installing the
-// DSH runtime profile itself. On a host whose only provider is a dsh without
-// that profile, failing here is a deadlock rather than a fail-fast — the probe
-// starts the install, this error kills the process milliseconds later, the
-// install's process tree dies with it, and the next start repeats all of it.
-// The feature exists precisely for that host, so on it the feature could never
-// once complete.
+// Three situations qualify, and they share one property: the daemon knows the
+// zero is a local, temporary condition rather than "this machine has no agents".
+//
+//  1. The daemon has just started installing the DSH runtime profile itself.
+//     On a host whose only provider is a dsh without that profile, failing
+//     here is a deadlock rather than a fail-fast — the probe starts the
+//     install, this error kills the process milliseconds later, the install's
+//     process tree dies with it, and the next start repeats all of it.
+//  2. The VPN gate is holding every gated (overseas) provider offline. With the
+//     VPN down at boot that is the configured steady state, and the gate will
+//     unblock providers after its one-shot probe once the VPN comes up.
+//  3. The DSH catalog probe found no model credential. DSH is then skipped on
+//     purpose until the user signs in / provides DEEPSEEK_API_KEY.
+//
+// In cases 2 and 3 no workspace is tracked yet; workspaceSyncLoop retries
+// registration on its bootstrap cadence (30 s while no runtime is tracked),
+// and the VPN gate also triggers an immediate sync when it unblocks providers.
 //
 // Nothing else is forgiven. An unreachable server, a rejected token, and a
 // genuinely empty machine all still fail startup, because for those the daemon
 // has no reason to believe the answer is coming. A handoff successor instead
 // waits unless it was refused; see isStartupRefusal.
 func (d *Daemon) startupMayProceedWithoutRuntimes(err error) bool {
-	return errors.Is(err, errNoWorkspaceRuntimesRegistered) && d.dshInstallInFlight.Load()
+	if !errors.Is(err, errNoWorkspaceRuntimesRegistered) {
+		return false
+	}
+	if d.dshInstallInFlight.Load() || d.dshNoCredential.Load() {
+		return true
+	}
+	return d.vpnGate.anyBlocked()
 }
 
 // trackedWorkspaceCount reports how many workspaces the daemon currently hosts.
@@ -5062,6 +5362,7 @@ func (d *Daemon) syncWorkspaces(ctx context.Context, reconcile bool, listWorkspa
 	for _, ws := range workspaces {
 		apiIDs[ws.ID] = ws
 	}
+	activeHintsChanged := d.updateActiveRuntimeHints(apiIDs)
 
 	d.mu.Lock()
 	currentIDs := make(map[string]bool, len(d.workspaces))
@@ -5081,7 +5382,7 @@ func (d *Daemon) syncWorkspaces(ctx context.Context, reconcile bool, listWorkspa
 	)
 	probeBuiltins := func() []map[string]string {
 		if !builtinsProbed {
-			builtins, _, _ = d.detectBuiltinRuntimes(ctx)
+			builtins, _, _ = d.detectAllBuiltinRuntimes(ctx)
 			builtinsProbed = true
 		}
 		return builtins
@@ -5149,7 +5450,7 @@ func (d *Daemon) syncWorkspaces(ctx context.Context, reconcile bool, listWorkspa
 			runtimeIDs = make([]string, 0, len(resp.Runtimes))
 			var revived revivedRuntimes
 			for _, rt := range resp.Runtimes {
-				if rt.ProfileID == "" && d.providerDemotedLocked(rt.Provider) {
+				if rt.ProfileID == "" && d.providerHeldOfflineLocked(rt.Provider) {
 					revived.add(d, rt.ID, rt.Provider)
 					continue
 				}
@@ -5171,13 +5472,13 @@ func (d *Daemon) syncWorkspaces(ctx context.Context, reconcile bool, listWorkspa
 				// Same reason recordBuiltinVersionsSent skips these: a version
 				// record for a provider whose rows are being refused reads as
 				// "this workspace is current" to the next refresh round.
-				if d.providerDemotedLocked(provider) {
+				if d.providerHeldOfflineLocked(provider) {
 					delete(ws.builtinVersions, provider)
 				}
 			}
 			d.workspaces[id] = ws
 			for _, rt := range resp.Runtimes {
-				if rt.ProfileID == "" && d.providerDemotedLocked(rt.Provider) {
+				if rt.ProfileID == "" && d.providerHeldOfflineLocked(rt.Provider) {
 					continue
 				}
 				d.runtimeIndex[rt.ID] = rt
@@ -5236,6 +5537,17 @@ func (d *Daemon) syncWorkspaces(ctx context.Context, reconcile bool, listWorkspa
 	}
 	if registered > 0 || removed > 0 {
 		d.notifyRuntimeSetChanged()
+	}
+	if activeHintsChanged && d.ready.Load() {
+		// A created/restored/re-bound agent just made a runtime active: probe it
+		// now, resume quota probes, and let the VPN gate re-check active gated
+		// providers instead of waiting for the long periodic timers.
+		d.logger.Info("active agent runtime set changed; resuming runtime probes")
+		d.kickAgentDiscovery()
+		d.kickRateLimitProbe()
+		if d.hasDetectedAgentVersions() {
+			go d.refreshAgentVersions(d.daemonLifecycleCtx())
+		}
 	}
 
 	// Republish each tracked workspace's Co-authored-by verdict. This costs no
@@ -5714,6 +6026,7 @@ func (d *Daemon) handleModelList(ctx context.Context, rt Runtime, requestID stri
 		Label                               string                 `json:"label"`
 		Provider                            string                 `json:"provider,omitempty"`
 		Default                             bool                   `json:"default,omitempty"`
+		Multiplier                          string                 `json:"multiplier,omitempty"`
 		Thinking                            *modelThinkingWire     `json:"thinking,omitempty"`
 		ServiceTiers                        []modelServiceTierWire `json:"service_tiers,omitempty"`
 		SupportsExplicitStandardServiceTier bool                   `json:"supports_explicit_standard_service_tier,omitempty"`
@@ -5735,6 +6048,7 @@ func (d *Daemon) handleModelList(ctx context.Context, rt Runtime, requestID stri
 			Label:                               m.Label,
 			Provider:                            m.Provider,
 			Default:                             m.Default,
+			Multiplier:                          m.Multiplier,
 			SupportsExplicitStandardServiceTier: m.SupportsExplicitStandardServiceTier,
 		}
 		if m.Thinking != nil {
@@ -7798,6 +8112,8 @@ var runtimeDisplayNameOverrides = map[string]string{
 	"dsh":        "DeepSeek Harness",
 	"traecli":    "Trae",
 	"grok":       "Grok",
+	"doubao":     "豆包工作",
+	"workbuddy":  "WorkBuddy",
 	"qoderclicn": "Qoder CN",
 	"qwen":       "Qwen Code",
 	"qwenpaw":    "QwenPaw",
@@ -7856,7 +8172,9 @@ func providerDisplayName(name string) string {
 // was run for 1.5.2.
 func providerNeedsInlineSystemPrompt(provider string) bool {
 	switch provider {
-	case "openclaw", "kimi", "traecli", "qwenpaw":
+	// doubao: its AGENTS.md context loading has not been canaried yet; the
+	// brief rides inline so the workflow section always reaches the agent.
+	case "openclaw", "kimi", "traecli", "qwenpaw", "doubao":
 		return true
 	default:
 		return false
@@ -13936,7 +14254,7 @@ func defaultArgsForProvider(cfg Config, provider string) []string {
 		args = cfg.ClaudeArgs
 	case "codex":
 		args = cfg.CodexArgs
-	case "codebuddy":
+	case "codebuddy", "workbuddy":
 		args = cfg.CodebuddyArgs
 	case "qwen":
 		args = cfg.QwenArgs

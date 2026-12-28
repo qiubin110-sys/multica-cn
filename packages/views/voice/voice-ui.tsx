@@ -169,7 +169,50 @@ function RecDot({ className }: { className?: string }) {
 export function VoiceMicButton({ voice, className }: { voice: ComposerVoice; className?: string }) {
   const { t } = useT("editor");
   const activation = useVoiceSettingsStore((state) => state.activation);
-  if (!voice.available) return null;
+  const web = voice.web;
+  if (!voice.available) {
+    if (!web?.available) return null;
+    const label = web.active ? t(($) => $.voice.recording) : t(($) => $.voice.dictate);
+    const busyLabel = web.busy && !web.active ? t(($) => $.voice.transcribing) : label;
+    const notice =
+      web.notice === "permission_denied"
+        ? t(($) => $.voice.errors.permission_denied)
+        : web.notice === "no_microphone"
+          ? t(($) => $.voice.errors.no_microphone)
+          : web.notice === "microphone_failed"
+            ? t(($) => $.voice.errors.microphone_failed)
+            : web.notice === "no_speech"
+              ? t(($) => $.voice.errors.no_speech)
+              : web.notice === "transcription_failed"
+                ? t(($) => $.voice.errors.transcription_failed)
+                : web.notice === "unavailable"
+                  ? t(($) => $.voice.errors.unavailable)
+                  : null;
+    return (
+      <span className="inline-flex min-w-0 items-center gap-1">
+        <IconButton
+          type="button"
+          label={busyLabel}
+          title={busyLabel}
+          aria-pressed={web.active}
+          disabled={web.disabled || web.busy}
+          onMouseDown={keepFocusInComposer}
+          onClick={web.toggle}
+          className={cn(
+            "text-muted-foreground",
+            web.active && "bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive",
+          )}
+        >
+          {web.active ? <MicOff /> : <Mic />}
+        </IconButton>
+        {notice && (
+          <span role="status" className="max-w-44 truncate text-caption text-muted-foreground">
+            {notice}
+          </span>
+        )}
+      </span>
+    );
+  }
   const { session } = voice;
   const live =
     session !== null &&

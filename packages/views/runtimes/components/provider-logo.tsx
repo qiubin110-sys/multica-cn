@@ -4,6 +4,9 @@ import codeartsLogo from "./codearts-logo.svg";
 import qwenLogo from "./qwen-logo.svg";
 import reasonixLogo from "./reasonix-logo.svg";
 import dimLogo from "./dim-logo.png";
+import doubaoLogo from "./doubao-logo.png";
+import workbuddyLogo from "./workbuddy-logo.png";
+import grokLogo from "./grok-logo.png";
 import museappLogo from "./museapp-logo.svg";
 
 // Next.js exposes static imports as objects while Vite exposes URL strings.
@@ -288,19 +291,13 @@ function TraeLogo({ className }: { className: string }) {
   return <img src={TRAE_ICON} alt="" aria-hidden className={className} />;
 }
 
-// Grok (xAI) — simple monochrome wordmark tile (G on dark square). Matches the
-// compact logo style used for Pi / OpenCode so the runtime list stays dense.
+// Grok Build — official app icon extracted at 256px from the installed Grok
+// Build desktop client (Cursor.exe icon index 0, also used by the "Grok Build"
+// desktop shortcut). Rendered through <img> like Doubao and Antigravity.
+const grokLogoSrc = staticAssetSrc(grokLogo);
+
 function GrokLogo({ className }: { className: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden>
-      <rect width="24" height="24" rx="5" fill="#0A0A0A" />
-      <path
-        d="M7.2 7.2h4.1c2.7 0 4.5 1.7 4.5 4.2 0 2.5-1.8 4.2-4.5 4.2H9.4v1.2H7.2V7.2zm2.2 2v4.2h1.8c1.5 0 2.4-.9 2.4-2.1 0-1.2-.9-2.1-2.4-2.1H9.4z"
-        fill="#FFFFFF"
-      />
-      <path d="M16.8 16.8 14.2 14.1" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" />
-    </svg>
-  );
+  return <img src={grokLogoSrc} alt="" aria-hidden className={className} />;
 }
 
 // Qwen Code — official SVG copied verbatim from QwenLM/qwen-code's desktop
@@ -421,6 +418,21 @@ function ZCodeLogo({ className }: { className: string }) {
   );
 }
 
+const doubaoLogoSrc = staticAssetSrc(doubaoLogo);
+
+const workbuddyLogoSrc = staticAssetSrc(workbuddyLogo);
+
+// WorkBuddy — official package logo from the installed WorkBuddy desktop app (Assets\Square44x44Logo.targetsize-256_altform-unplated.png).
+function WorkBuddyLogo({ className }: { className: string }) {
+  return <img src={workbuddyLogoSrc} alt="" aria-hidden className={className} />;
+}
+
+// Doubao — official app icon from the installed Doubao desktop client
+// (app/Logo.png), cropped to its circular artwork and resized to 128px.
+function DoubaoLogo({ className }: { className: string }) {
+  return <img src={doubaoLogoSrc} alt="" aria-hidden className={className} />;
+}
+
 export function ProviderLogo({
   provider,
   className = "h-4 w-4",
@@ -471,6 +483,10 @@ export function ProviderLogo({
       return <TraeLogo className={className} />;
     case "grok":
       return <GrokLogo className={className} />;
+    case "doubao":
+      return <DoubaoLogo className={className} />;
+    case "workbuddy":
+      return <WorkBuddyLogo className={className} />;
     case "qwen":
       return <QwenLogo className={className} />;
     case "qwenpaw":

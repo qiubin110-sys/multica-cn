@@ -1114,6 +1114,12 @@ type WorkspaceInfo struct {
 	// which means "unknown — always re-read" (MUL-11124).
 	ConfigVersion          string `json:"config_version,omitempty"`
 	RuntimeProfilesVersion string `json:"runtime_profiles_version,omitempty"`
+	// ActiveRuntimeIDs / ActiveProviders come from the server's active-agent
+	// projection. nil means the server did not report the active set (legacy
+	// server or lookup failure) and all local probes stay enabled; non-nil
+	// empty means the workspace has no active agents, so probes are paused.
+	ActiveRuntimeIDs []string `json:"active_runtime_ids"`
+	ActiveProviders  []string `json:"active_providers"`
 }
 
 // RenewTokenResponse mirrors handler.RenewPATResponse — kept loose (string +

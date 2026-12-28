@@ -1,4 +1,5 @@
 export { useComposerVoice, type ComposerVoice, type ComposerVoiceOptions } from "./use-composer-voice";
+export { useWebVoice, probeLocalWebVoice, type WebVoiceNotice, type WebVoiceState } from "./use-web-voice";
 export { VoiceErrorRow, VoiceHud, VoiceMicButton, VoiceStrip } from "./voice-ui";
 export { VoiceDialogFooter } from "./dialog-footer";
 export { voiceInputSupported } from "./recorder";

@@ -118,6 +118,42 @@ describe("RateLimitSection", () => {
     expect(await screen.findByText(shown)).toBeInTheDocument();
   });
 
+  it("renders DeepSeek Harness wallet with a single bar, total quota and remaining balance", async () => {
+    getRuntimeRateLimits.mockResolvedValue({
+      rate_limits: {
+        plan_type: "",
+        status: "",
+        windows: [
+          {
+            kind: "other",
+            label: "今日额度",
+            used_percent: 1.95,
+            window_minutes: 0,
+            status: "allowed",
+          },
+        ],
+        credits: {
+          has_credits: true,
+          unlimited: false,
+          balance: "¥10.19",
+          today_used: "¥0.20",
+          today_total: "¥10.39",
+        },
+        observed_at: "2026-11-16T11:44:00Z",
+      },
+    });
+    render(<RateLimitSection runtime={{ ...RUNTIME, provider: "dsh" }} />, { wrapper: Wrapper });
+
+    expect(await screen.findByText("今日额度")).toBeInTheDocument();
+    expect(screen.getByText("Total quota ¥10.39")).toBeInTheDocument();
+    expect(screen.getByText("Used ¥0.20 / remaining ¥10.19")).toBeInTheDocument();
+    expect(screen.getByText("98% left")).toBeInTheDocument();
+    expect(screen.queryByText("Current balance")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Resets/)).not.toBeInTheDocument();
+    const meters = screen.getAllByRole("meter");
+    expect(meters.map((m) => m.getAttribute("aria-valuenow"))).toEqual(["98"]);
+  });
+
   it("hides empty/none credits row", async () => {
     getRuntimeRateLimits.mockResolvedValue({
       rate_limits: {

@@ -74,6 +74,10 @@ export function ModelPicker({
     () => modelsQuery.data?.models ?? [],
     [modelsQuery.data],
   );
+  const selectedModel = useMemo(
+    () => models.find((m) => m.id === value),
+    [models, value],
+  );
 
   const filtered = useMemo(() => {
     const s = search.trim().toLowerCase();
@@ -197,6 +201,11 @@ export function ModelPicker({
           >
             {triggerLabel}
           </span>
+          {selectedModel?.multiplier && (
+            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-micro font-medium tabular-nums text-muted-foreground">
+              {selectedModel.multiplier}
+            </span>
+          )}
           {variant === "field" ? (
             <ChevronDown
               className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform ${
@@ -254,6 +263,11 @@ export function ModelPicker({
                 </span>
               )}
             </span>
+            {m.multiplier && (
+              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-micro font-medium tabular-nums text-muted-foreground">
+                {m.multiplier}
+              </span>
+            )}
           </PickerItem>
         ))}
 

@@ -5,11 +5,19 @@ package execenv
 import (
 	"fmt"
 	"os/exec"
+	"syscall"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+// createNewConsole allocates the helper its own console that starts hidden.
+// The daemon runs detached with no console, so without this every task's
+// preparation helper (and the git/cmd children it spawns) pops a visible CMD
+// window when the user sends a chat message. A hidden fresh console is inherited
+// by those descendants, same strategy as pkg/agent's hideAgentWindow.
+const createNewConsole = 0x00000010
 
 type preparationProcessController struct {
 	job windows.Handle
@@ -29,7 +37,14 @@ type jobObjectBasicAccountingInformation struct {
 	TotalTerminatedProcesses  uint32
 }
 
-func newPreparationProcessController(_ *exec.Cmd) (*preparationProcessController, error) {
+func newPreparationProcessController(cmd *exec.Cmd) (*preparationProcessController, error) {
+	if cmd != nil {
+		if cmd.SysProcAttr == nil {
+			cmd.SysProcAttr = &syscall.SysProcAttr{}
+		}
+		cmd.SysProcAttr.HideWindow = true
+		cmd.SysProcAttr.CreationFlags |= createNewConsole
+	}
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err

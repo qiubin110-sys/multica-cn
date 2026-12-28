@@ -109,6 +109,87 @@ func TestRuntimeRateLimits_ReportThenRead(t *testing.T) {
 	}
 }
 
+func TestRuntimeRateLimits_DshBalanceRequiresActiveAgent(t *testing.T) {
+	runtimeID := dbfx.Runtime(t, "dsh balance runtime", testutil.Cols{"provider": "dsh"})
+	agentID := dbfx.Agent(t, "dsh balance agent", runtimeID)
+	issueID := dbfx.Issue(t, "dsh balance issue")
+	taskID := dbfx.Task(t, agentID, testutil.Cols{"issue_id": issueID, "runtime_id": runtimeID, "status": "running"})
+	dbfx.Cleanup(t, `DELETE FROM runtime_rate_limit WHERE runtime_id = $1`, runtimeID)
+
+	observed := time.Now().Add(-time.Minute).Truncate(time.Second)
+	snap := map[string]any{
+		"windows": []map[string]any{{
+			"kind": "other", "label": "今日额度", "used_percent": 1.95,
+			"status": "allowed",
+		}},
+		"credits": map[string]any{
+			"has_credits": true, "unlimited": false,
+			"balance": "¥10.19", "today_used": "¥0.20", "today_total": "¥10.39",
+		},
+		"observed_at": observed.UTC().Format(time.RFC3339Nano),
+	}
+	reportRateLimits(t, taskID, snap).Want(http.StatusNoContent)
+
+	// With an active agent the wallet balance is visible and preserves today's fields.
+	got := getRateLimits(t, runtimeID).RateLimits
+	if got == nil || got.Credits == nil || got.Credits.Balance != "¥10.19" ||
+		got.Credits.TodayUsed != "¥0.20" || got.Credits.TodayTotal != "¥10.39" {
+		t.Fatalf("dsh credits = %+v, want today fields preserved", got)
+	}
+
+	// Archiving the DeepSeek agent hides the balance again.
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET archived_at = now() WHERE id = $1`, agentID); err != nil {
+		t.Fatalf("archive agent: %v", err)
+	}
+	if got := getRateLimits(t, runtimeID); got.RateLimits != nil {
+		t.Fatalf("rate limits without active dsh agent = %+v, want null", got.RateLimits)
+	}
+
+	// Restoring the agent brings the stored snapshot back immediately.
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET archived_at = NULL WHERE id = $1`, agentID); err != nil {
+		t.Fatalf("restore agent: %v", err)
+	}
+	if got := getRateLimits(t, runtimeID); got.RateLimits == nil {
+		t.Fatalf("rate limits after restoring dsh agent = nil, want snapshot")
+	}
+}
+
+func TestRuntimeRateLimits_HiddenWhenAllBoundAgentsArchived(t *testing.T) {
+	runtimeID := dbfx.Runtime(t, "archived antigravity runtime", testutil.Cols{"provider": "antigravity"})
+	archivedAgentID := dbfx.Agent(t, "archived antigravity agent", runtimeID)
+	issueID := dbfx.Issue(t, "archived antigravity issue")
+	taskID := dbfx.Task(t, archivedAgentID, testutil.Cols{
+		"issue_id": issueID, "runtime_id": runtimeID, "status": "running",
+	})
+	dbfx.Cleanup(t, `DELETE FROM runtime_rate_limit WHERE runtime_id = $1`, runtimeID)
+	reportRateLimits(t, taskID, sampleRateLimits(time.Now().Add(-time.Minute), 30)).Want(http.StatusNoContent)
+
+	// No bound agents: the stored snapshot remains inspectable.
+	if got := getRateLimits(t, runtimeID).RateLimits; got == nil {
+		t.Fatalf("runtime without bound agents should keep its rate limits")
+	}
+
+	// Archiving the only bound agent hides the runtime from the quota feed.
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET archived_at = now() WHERE id = $1`, archivedAgentID); err != nil {
+		t.Fatalf("archive agent: %v", err)
+	}
+	if got := getRateLimits(t, runtimeID).RateLimits; got != nil {
+		t.Fatalf("rate limits with only archived agents = %+v, want null", got)
+	}
+
+	// An active sibling sharing the same runtime keeps the snapshot visible.
+	activeAgentID := dbfx.Agent(t, "active antigravity agent", runtimeID)
+	if got := getRateLimits(t, runtimeID).RateLimits; got == nil {
+		t.Fatalf("rate limits with an active sibling agent = nil, want snapshot")
+	}
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET archived_at = now() WHERE id = $1`, activeAgentID); err != nil {
+		t.Fatalf("archive second agent: %v", err)
+	}
+	if got := getRateLimits(t, runtimeID).RateLimits; got != nil {
+		t.Fatalf("rate limits after archiving every agent = %+v, want null", got)
+	}
+}
+
 func TestRuntimeRateLimits_FutureObservationIsClamped(t *testing.T) {
 	runtimeID, taskID := rateLimitFixture(t, "clock skew")
 	reportRateLimits(t, taskID, sampleRateLimits(time.Now().Add(48*time.Hour), 50)).Want(http.StatusNoContent)
@@ -318,5 +399,53 @@ func TestRuntimeRateLimits_RealtimeVisibilityScope(t *testing.T) {
 	evts = drainFor(publicRuntimeID)
 	if len(evts) != 1 || evts[0].MemberPrivateUserID != "" {
 		t.Fatalf("public runtime events = %+v, want 1 workspace-scoped event", evts)
+	}
+}
+
+func TestRuntimeRateLimits_DoubaoUsageRoundTripAndMalformedDrop(t *testing.T) {
+	runtimeID, taskID := rateLimitFixture(t, "doubao-usage")
+	observed := time.Now().Add(-time.Minute).Truncate(time.Second)
+
+	snapshot := sampleRateLimits(observed, 12)
+	snapshot["windows"] = []map[string]any{
+		{"kind": "other", "label": "活动赠送积分", "detail": "剩余 913 / 8,200", "status": "warning"},
+	}
+	snapshot["usage"] = map[string]any{
+		"unit":     "points",
+		"days":     2,
+		"total":    15.5,
+		"deducted": 12.5,
+		"exempted": 3,
+		"daily": []map[string]any{
+			{"date": "2026-12-26", "total": 0.5, "deducted": 0.5, "exempted": 0},
+			{"date": "2026-12-27", "total": 15, "deducted": 12, "exempted": 3},
+		},
+	}
+	reportRateLimits(t, taskID, snapshot).Want(http.StatusNoContent)
+	got := getRateLimits(t, runtimeID).RateLimits
+	if got == nil || got.Usage == nil {
+		t.Fatalf("rate limits = %+v, want usage block", got)
+	}
+	if got.Usage.Unit != "points" || got.Usage.Days != 2 || got.Usage.Total != 15.5 || len(got.Usage.Daily) != 2 {
+		t.Fatalf("usage = %+v, want points/2/15.5/2 days", got.Usage)
+	}
+	if got.Usage.Daily[1].Date != "2026-12-27" || got.Usage.Daily[1].Deducted != 12 {
+		t.Fatalf("daily = %+v", got.Usage.Daily)
+	}
+
+	// A malformed additive usage block is dropped while the points balance
+	// snapshot itself is still accepted.
+	bad := sampleRateLimits(observed.Add(2*time.Second), 13)
+	bad["usage"] = map[string]any{
+		"unit": "points", "days": 1, "total": -1, "deducted": 0, "exempted": 0,
+		"daily": []map[string]any{{"date": "2026-12-27", "total": -1, "deducted": 0, "exempted": 0}},
+	}
+	reportRateLimits(t, taskID, bad).Want(http.StatusNoContent)
+	got = getRateLimits(t, runtimeID).RateLimits
+	if got == nil || len(got.Windows) != 2 {
+		t.Fatalf("rate limits after malformed usage = %+v, want windows preserved", got)
+	}
+	if got.Usage != nil {
+		t.Fatalf("malformed usage = %+v, want dropped", got.Usage)
 	}
 }

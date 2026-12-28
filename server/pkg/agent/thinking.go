@@ -1024,6 +1024,15 @@ var providerThinkingEnums = map[string]map[string]bool{
 		"xhigh":   true,
 		"max":     true,
 	},
+	// WorkBuddy uses the same CodeBuddy reasoning effort vocabulary.
+	"workbuddy": {
+		"minimal": true,
+		"low":     true,
+		"medium":  true,
+		"high":    true,
+		"xhigh":   true,
+		"max":     true,
+	},
 	// Pi owns a fixed CLI vocabulary; RPC discovery narrows this universe to
 	// the exact subset supported by each model before execution.
 	"pi": {
@@ -1142,7 +1151,13 @@ var acpCatalogThinkingProviders = map[string]bool{
 	// produced 166 thought characters at `low` and 331 at `max` for the same
 	// prompt, so the level reaches the provider request. The option disappears
 	// for variants that do not think, so the catalog is per model.
-	"mcode": true,
+	// Doubao (豆包工作 CLI 2.38.4): session/new advertises option id `effort`
+	// (category thought_level: low/medium/high/xhigh/max) next to the `model`
+	// selector, set_config_option returns the refreshed options with the new
+	// currentValue, and `doubao model list --json` reports each model's own
+	// efforts/default_effort so the catalog is per model.
+	"doubao": true,
+	"mcode":  true,
 }
 
 // usesDynamicThinkingCatalog reports whether a provider's effort vocabulary is

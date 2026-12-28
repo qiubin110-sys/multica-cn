@@ -11,6 +11,8 @@ export const runtimeKeys = {
     ["runtimes", "usage", rid, days, tz] as const,
   usageByAgent: (rid: string, days: number, tz: string) =>
     ["runtimes", "usage", "by-agent", rid, days, tz] as const,
+  taskUsage: (rid: string, days: number, tz: string) =>
+    ["runtimes", "activity-usage", rid, days, tz] as const,
   rateLimits: (rid: string) => ["runtimes", "rate-limits", rid] as const,
   rateLimitsAll: (wsId: string) => [...runtimeKeys.all(wsId), "rate-limits"] as const,
 };
@@ -48,6 +50,18 @@ export function runtimeUsageOptions(
   return queryOptions({
     queryKey: runtimeKeys.usage(runtimeId, days, tz),
     queryFn: () => api.getRuntimeUsage(runtimeId, { days, tz }),
+    staleTime: 60 * 1000,
+  });
+}
+
+export function runtimeTaskUsageOptions(
+  runtimeId: string,
+  days: number,
+  tz: string,
+) {
+  return queryOptions({
+    queryKey: runtimeKeys.taskUsage(runtimeId, days, tz),
+    queryFn: () => api.getRuntimeTaskUsage(runtimeId, { days, tz }),
     staleTime: 60 * 1000,
   });
 }

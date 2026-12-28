@@ -27,6 +27,7 @@ import { WorkflowsTab } from "../../workflows/workflows-tab";
 import { QuickActionsTab } from "./quick-actions-tab";
 import { KeyboardShortcutsTab } from "./keyboard-shortcuts-tab";
 import { VoiceInputTab } from "./voice-input-tab";
+import { VpnSettingsTab } from "./vpn-settings-tab";
 import { PluginsTab } from "./plugins-tab";
 import { McpTab } from "./mcp-tab";
 import { BillingTab } from "./billing-tab";
@@ -96,6 +97,8 @@ function renderTabContent(
       return <DeveloperAccessTab />;
     case "voice-input":
       return <VoiceInputTab />;
+    case "vpn":
+      return <VpnSettingsTab />;
     case "workspace":
       return <WorkspaceTab />;
     case "members":

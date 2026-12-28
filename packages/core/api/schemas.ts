@@ -2655,6 +2655,18 @@ const RuntimeUsageSchema = z.object({
 
 export const RuntimeUsageListSchema = z.array(RuntimeUsageSchema);
 
+const RuntimeTaskUsageDailySchema = z.object({
+  date: z.string().default(""),
+  agent_id: z.string().default(""),
+  model: z.string().default(""),
+  task_count: z.number().default(0),
+  duration_seconds: z.number().default(0),
+}).loose();
+
+export const RuntimeTaskUsageDailyListSchema = z.array(
+  RuntimeTaskUsageDailySchema,
+);
+
 const RuntimeUsageByAgentSchema = z.object({
   agent_id: z.string().default(""),
   provider: z.string().default(""),
@@ -2682,6 +2694,7 @@ const RuntimeRateLimitWindowSchema = z.object({
     .catch("other"),
   label: z.string().optional().catch(undefined),
   used_percent: z.number().optional().catch(undefined),
+  detail: z.string().optional().catch(undefined),
   window_minutes: z.number().default(0).catch(0),
   resets_at: z.string().optional().catch(undefined),
   status: RuntimeRateLimitStatusSchema.default(""),
@@ -5415,6 +5428,7 @@ const RuntimeModelSchema = z.object({
   label: z.string().default(""),
   provider: z.string().optional(),
   default: z.boolean().optional(),
+  multiplier: z.string().optional(),
   thinking: RuntimeModelThinkingSchema.nullable().optional()
     .transform((v) => v ?? undefined),
   service_tiers: z.array(RuntimeModelServiceTierSchema).optional(),
@@ -6447,4 +6461,33 @@ export const RecentDesktopClientSchema = z.object({
 
 export const RecentDesktopClientsResponseSchema = z.object({
   clients: z.array(RecentDesktopClientSchema).default([]),
+}).loose();
+
+export const DoubaoAccountStatusSchema = z.object({
+  provider: z.literal("doubao").catch("doubao"),
+  configured: z.boolean().catch(false).default(false),
+  saved_at: z.string().optional().catch(undefined),
+  state: z
+    .enum(["idle", "starting", "waiting_scan", "verifying", "succeeded", "failed"])
+    .catch("idle")
+    .default("idle"),
+  message: z.string().optional().catch(undefined),
+  running: z.boolean().catch(false).default(false),
+  started_at: z.string().optional().catch(undefined),
+  finished_at: z.string().optional().catch(undefined),
+}).loose();
+
+export const WorkBuddyAccountStatusSchema = z.object({
+  provider: z.literal("workbuddy").catch("workbuddy"),
+  configured: z.boolean().catch(false).default(false),
+  saved_at: z.string().optional().catch(undefined),
+  state: z
+    .enum(["idle", "starting", "waiting_scan", "verifying", "succeeded", "failed"])
+    .catch("idle")
+    .default("idle"),
+  message: z.string().optional().catch(undefined),
+  running: z.boolean().catch(false).default(false),
+  login_url: z.string().optional().catch(undefined),
+  started_at: z.string().optional().catch(undefined),
+  finished_at: z.string().optional().catch(undefined),
 }).loose();

@@ -193,6 +193,7 @@ func formatProjectResource(r ProjectResourceForEnv) string {
 // For Antigravity: writes {workDir}/.agents/rules/multica-runtime-NN.md  (agy caps each rule file at 24,000 bytes, so the brief is split by role; see runtime_config_rules.go. Skills discovered natively from .agents/skills/ — see https://antigravity.google/docs/gcli-migration)
 // For Traecli:     writes {workDir}/AGENTS.md  (traecli reads .trae/rules/ not AGENTS.md, so the brief is delivered inline via providerNeedsInlineSystemPrompt; the file is written for parity/visibility only)
 // For Grok:        writes {workDir}/AGENTS.md  (Grok Build CLI reads AGENTS.md natively from the workdir)
+// For Doubao:      writes {workDir}/AGENTS.md  (豆包工作 CLI: the brief is ALSO delivered inline via providerNeedsInlineSystemPrompt until its context-file loading is canaried; the file is written for parity/visibility)
 // For Qwen:        writes {workDir}/QWEN.md (Qwen Code's native context file; it also reads AGENTS.md, but QWEN.md avoids cross-runtime ambiguity)
 func InjectRuntimeConfig(workDir, provider string, ctx TaskContextForEnv) (string, error) {
 	if runtimeBriefInRuleFiles(provider) {
@@ -230,16 +231,16 @@ func runtimeConfigPath(workDir, provider string) string {
 	switch provider {
 	case "claude":
 		return filepath.Join(workDir, "CLAUDE.md")
-	case "codebuddy":
+	case "codebuddy", "workbuddy":
 		// CodeBuddy Code's native memory file is CODEBUDDY.md, not
 		// CLAUDE.md — see https://www.codebuddy.ai/docs/cli/codebuddy-dir
 		// ("CODEBUDDY.md / .codebuddy/CODEBUDDY.md — Project-level memory
 		// file"). CodeBuddy only reads CLAUDE.md if the user manually
-		// migrates/symlinks it in.
+		// migrates/symlinks it in. WorkBuddy's bundled CLI shares this file.
 		return filepath.Join(workDir, "CODEBUDDY.md")
 	case "qwen":
 		return filepath.Join(workDir, "QWEN.md")
-	case "codex", "copilot", "opencode", "codearts", "deveco", "openclaw", "hermes", "pi", "cursor", "kimi", "reasonix", "dsh", "kiro", "antigravity", "qoder", "qoderclicn", "traecli", "grok", "qwenpaw", "droid", "amp", "mcode", "muse", "dim", "zeroclaw", "devin", "museapp", "zcode":
+	case "codex", "copilot", "opencode", "codearts", "deveco", "openclaw", "hermes", "pi", "cursor", "kimi", "reasonix", "dsh", "kiro", "antigravity", "qoder", "qoderclicn", "traecli", "grok", "doubao", "qwenpaw", "droid", "amp", "mcode", "muse", "dim", "zeroclaw", "devin", "museapp", "zcode":
 		return filepath.Join(workDir, "AGENTS.md")
 	default:
 		return ""

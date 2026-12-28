@@ -9,6 +9,7 @@ import {
   RotateCcw,
   Settings2,
   Square,
+  Trash2,
 } from "@multica/ui/icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -82,6 +83,7 @@ export function AgentRowActions({
 
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const isArchived = !!agent.archived_at;
   const runningCount = presence?.runningCount ?? 0;
@@ -95,6 +97,7 @@ export function AgentRowActions({
   const showDuplicate = !isArchived; // any workspace member can duplicate
   const showArchive = canManage && !isArchived && isArchivableAgent(agent);
   const showRestore = canManage && isArchived;
+  const showDelete = canManage && isArchived;
 
   const invalidateAgents = () => {
     qc.invalidateQueries({ queryKey: workspaceKeys.agents(wsId) });
@@ -117,6 +120,17 @@ export function AgentRowActions({
       toast.success(t(($) => $.row_actions.agent_restored_toast));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : t(($) => $.row_actions.restore_failed_toast));
+    }
+  };
+
+  const handleDelete = async () => {
+    try {
+      await api.deleteAgent(agent.id);
+      qc.removeQueries({ queryKey: workspaceKeys.agent(wsId, agent.id) });
+      invalidateAgents();
+      toast.success(t(($) => $.row_actions.agent_deleted_toast));
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t(($) => $.row_actions.delete_failed_toast));
     }
   };
 
@@ -196,6 +210,18 @@ export function AgentRowActions({
             <RotateCcw className="h-3.5 w-3.5" />
             {t(($) => $.row_actions.restore)}
           </DropdownMenuItem>
+        )}
+        {showDelete && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              variant="destructive"
+              onClick={() => setConfirmDelete(true)}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {t(($) => $.row_actions.delete)}
+            </DropdownMenuItem>
+          </>
         )}
         {showArchive && (
           <>
@@ -279,6 +305,45 @@ export function AgentRowActions({
                 }}
               >
                 {t(($) => $.row_actions.archive_dialog_confirm)}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+
+      {confirmDelete && (
+        <AlertDialog
+          open
+          onOpenChange={(v) => {
+            if (!v) setConfirmDelete(false);
+          }}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-destructive/10">
+                  <AlertCircle className="h-5 w-5 text-destructive" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <AlertDialogTitle className="break-all">
+                    {t(($) => $.row_actions.delete_dialog_title, { name: agent.name })}
+                  </AlertDialogTitle>
+                  <AlertDialogDescription>
+                    {t(($) => $.row_actions.delete_dialog_description)}
+                  </AlertDialogDescription>
+                </div>
+              </div>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t(($) => $.row_actions.delete_dialog_cancel)}</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                onClick={() => {
+                  setConfirmDelete(false);
+                  void handleDelete();
+                }}
+              >
+                {t(($) => $.row_actions.delete_dialog_confirm)}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

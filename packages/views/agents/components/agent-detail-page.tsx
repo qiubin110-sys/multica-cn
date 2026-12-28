@@ -16,6 +16,7 @@ import {
   Server,
   Settings2,
   Square,
+  Trash2,
 } from "@multica/ui/icons";
 import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -179,6 +180,7 @@ export function AgentDetailPage({ agentId }: AgentDetailPageProps) {
   } = useAgentPermissions(agent, wsId);
 
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmCancelRuns, setConfirmCancelRuns] = useState(false);
 
   const requestedView = viewFromParams(navigation.searchParams);
@@ -321,6 +323,18 @@ export function AgentDetailPage({ agentId }: AgentDetailPageProps) {
       toast.success(t(($) => $.detail.agent_restored_toast));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : t(($) => $.detail.restore_failed_toast));
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    try {
+      await api.deleteAgent(id);
+      qc.removeQueries({ queryKey: workspaceKeys.agent(wsId, id) });
+      qc.invalidateQueries({ queryKey: workspaceKeys.agents(wsId) });
+      toast.success(t(($) => $.row_actions.agent_deleted_toast));
+      navigation.push(paths.agents());
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t(($) => $.row_actions.delete_failed_toast));
     }
   };
 
@@ -579,6 +593,18 @@ export function AgentDetailPage({ agentId }: AgentDetailPageProps) {
               {t(($) => $.detail.restore)}
             </DropdownMenuItem>
           )}
+          {canEdit.allowed && isArchived && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                onClick={() => setConfirmDelete(true)}
+              >
+                <Trash2 />
+                {t(($) => $.row_actions.delete)}
+              </DropdownMenuItem>
+            </>
+          )}
           {canArchive && (
             <>
               <DropdownMenuSeparator />
@@ -834,6 +860,45 @@ export function AgentDetailPage({ agentId }: AgentDetailPageProps) {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+      )}
+
+      {confirmDelete && (
+        <AlertDialog
+          open
+          onOpenChange={(v) => {
+            if (!v) setConfirmDelete(false);
+          }}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-destructive/10">
+                  <AlertCircle className="h-5 w-5 text-destructive" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <AlertDialogTitle className="break-all">
+                    {t(($) => $.row_actions.delete_dialog_title, { name: agent.name })}
+                  </AlertDialogTitle>
+                  <AlertDialogDescription>
+                    {t(($) => $.row_actions.delete_dialog_description)}
+                  </AlertDialogDescription>
+                </div>
+              </div>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t(($) => $.row_actions.delete_dialog_cancel)}</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                onClick={() => {
+                  setConfirmDelete(false);
+                  void handleDelete(agent.id);
+                }}
+              >
+                {t(($) => $.row_actions.delete_dialog_confirm)}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       )}
     </>
   );

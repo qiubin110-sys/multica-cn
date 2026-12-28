@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { RuntimeUsage } from "@multica/core/types";
 import { useCustomPricingStore } from "@multica/core/runtimes/custom-pricing-store";
-import { addDaysIso, estimateCost, formatUsd, todayIso, weekStartIso } from "../../utils";
+import { addDaysIso, estimateCost, formatCurrency, todayIso, weekStartIso } from "../../utils";
 import { useLocale, useT } from "../../../i18n";
 
 // 26 weeks (~6 months) gives the heatmap real presence in the wider chart
@@ -64,9 +64,17 @@ interface Insights {
 export function ActivityHeatmap({
   usage,
   tz,
+  currency = "$",
+  valueByDate,
+  formatValue,
 }: {
-  usage: RuntimeUsage[];
+  usage?: RuntimeUsage[];
   tz: string;
+  currency?: string;
+  /** Optional precomputed per-day value (e.g. task counts for providers without token usage). */
+  valueByDate?: Record<string, number>;
+  /** Formats the per-day value for tooltips and insights; defaults to currency formatting. */
+  formatValue?: (value: number) => string;
 }) {
   const { t } = useT("runtimes");
   const locale = useLocale();
@@ -79,8 +87,14 @@ export function ActivityHeatmap({
     // financial meaning that lines up with the rest of the page — a "hot"
     // square here means the same thing as a tall bar in Daily cost.
     const dateCost = new Map<string, number>();
-    for (const u of usage) {
-      dateCost.set(u.date, (dateCost.get(u.date) ?? 0) + estimateCost(u));
+    if (valueByDate) {
+      for (const [date, value] of Object.entries(valueByDate)) {
+        dateCost.set(date, value);
+      }
+    } else {
+      for (const u of usage ?? []) {
+        dateCost.set(u.date, (dateCost.get(u.date) ?? 0) + estimateCost(u));
+      }
     }
 
     // Anchor the grid on the Monday of the week containing "today" in the
@@ -201,10 +215,15 @@ export function ActivityHeatmap({
     };
 
     return { cells: cellsWithLevel, monthLabels: months, insights };
-  }, [usage, pricings, tz, locale]);
+  }, [usage, valueByDate, pricings, tz, locale]);
 
-  const labelWidth = 28;
-  const svgWidth = labelWidth + HEATMAP_WEEKS * (CELL_SIZE + CELL_GAP);
+  // Keep the weekday gutter wide enough for localized short names (e.g.
+  // Chinese 周一 / English Mon) and right-align labels against the grid so a
+  // narrow card can never clip or overlap the first column of cells.
+  const labelWidth = 36;
+  // Reserve a small right gutter so the last month label (placed at the start
+  // of the final week) is never clipped by the SVG viewport edge.
+  const svgWidth = labelWidth + HEATMAP_WEEKS * (CELL_SIZE + CELL_GAP) + 12;
   const svgHeight = 14 + 7 * (CELL_SIZE + CELL_GAP);
 
   // Vertical stack: heatmap centered up top, insights as a 4-cell stat
@@ -215,56 +234,62 @@ export function ActivityHeatmap({
   return (
     <div className="space-y-4">
       <div className="flex flex-col items-center gap-2">
-        <div className="overflow-x-auto">
-          <svg width={svgWidth} height={svgHeight} className="block">
-            {monthLabels.map((m) => (
-              <text
-                key={`${m.label}-${m.week}`}
-                x={labelWidth + m.week * (CELL_SIZE + CELL_GAP)}
-                y={10}
-                className="fill-muted-foreground"
-                fontSize={9}
-              >
-                {m.label}
-              </text>
-            ))}
-            {weekdayLabels.map((label, i) =>
-              LABELED_WEEKDAY_INDICES.has(i) ? (
+        <div className="flex w-full justify-center">
+          <svg
+            width={svgWidth}
+            height={svgHeight}
+            viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+            className="block h-auto w-full max-w-[542px]"
+          >
+              {monthLabels.map((m) => (
                 <text
-                  key={i}
-                  x={0}
-                  y={14 + i * (CELL_SIZE + CELL_GAP) + CELL_SIZE - 1}
+                  key={`${m.label}-${m.week}`}
+                  x={labelWidth + m.week * (CELL_SIZE + CELL_GAP)}
+                  y={10}
                   className="fill-muted-foreground"
                   fontSize={9}
                 >
-                  {label}
+                  {m.label}
                 </text>
-              ) : null,
-            )}
-            {cells.map((c) => (
-              <rect
-                key={c.date}
-                x={labelWidth + c.week * (CELL_SIZE + CELL_GAP)}
-                y={14 + c.dayOfWeek * (CELL_SIZE + CELL_GAP)}
-                width={CELL_SIZE}
-                height={CELL_SIZE}
-                rx={3}
-                fill={getHeatmapColor(c.level)}
-                className="transition-colors"
-              >
-                {/* The tooltip date stays ISO on purpose: it is the exact
-                    day key behind the cell, and readers compare it against
-                    the API / CLI usage rows, which are ISO too. Only the
-                    prose around it is translated. */}
-                <title>
-                  {c.date}:{" "}
-                  {c.cost > 0
-                    ? `$${c.cost.toFixed(2)}`
-                    : t(($) => $.charts.heatmap_no_activity)}
-                </title>
-              </rect>
-            ))}
-          </svg>
+              ))}
+              {weekdayLabels.map((label, i) =>
+                LABELED_WEEKDAY_INDICES.has(i) ? (
+                  <text
+                    key={i}
+                    x={labelWidth - 6}
+                    y={14 + i * (CELL_SIZE + CELL_GAP) + CELL_SIZE - 1}
+                    textAnchor="end"
+                    className="fill-muted-foreground"
+                    fontSize={9}
+                  >
+                    {label}
+                  </text>
+                ) : null,
+              )}
+              {cells.map((c) => (
+                <rect
+                  key={c.date}
+                  x={labelWidth + c.week * (CELL_SIZE + CELL_GAP)}
+                  y={14 + c.dayOfWeek * (CELL_SIZE + CELL_GAP)}
+                  width={CELL_SIZE}
+                  height={CELL_SIZE}
+                  rx={3}
+                  fill={getHeatmapColor(c.level)}
+                  className="transition-colors"
+                >
+                  {/* The tooltip date stays ISO on purpose: it is the exact
+                      day key behind the cell, and readers compare it against
+                      the API / CLI usage rows, which are ISO too. Only the
+                      prose around it is translated. */}
+                  <title>
+                    {c.date}:{" "}
+                    {c.cost > 0
+                      ? (formatValue ? formatValue(c.cost) : `${currency}${c.cost.toFixed(2)}`)
+                      : t(($) => $.charts.heatmap_no_activity)}
+                  </title>
+                </rect>
+              ))}
+            </svg>
         </div>
         <div className="flex items-center gap-1 text-micro text-muted-foreground">
           <span>{t(($) => $.charts.heatmap_less)}</span>
@@ -283,6 +308,8 @@ export function ActivityHeatmap({
         insights={insights}
         locale={locale}
         weekdayLabels={weekdayLabels}
+        currency={currency}
+        formatValue={formatValue}
       />
     </div>
   );
@@ -295,12 +322,18 @@ function InsightsRow({
   insights,
   locale,
   weekdayLabels,
+  currency,
+  formatValue,
 }: {
   insights: Insights;
   locale: string;
   weekdayLabels: string[];
+  currency: string;
+  formatValue?: (value: number) => string;
 }) {
   const { t } = useT("runtimes");
+  const fmt = (value: number) =>
+    formatValue ? formatValue(value) : formatCurrency(value, currency);
   const {
     busiestDay,
     busyDayIndex,
@@ -315,7 +348,7 @@ function InsightsRow({
       <Insight
         label={t(($) => $.charts.heatmap_busiest_day)}
         value={busiestDay ? fmtDate(busiestDay.date, locale) : "—"}
-        sub={busiestDay ? formatUsd(busiestDay.cost) : null}
+        sub={busiestDay ? fmt(busiestDay.cost) : null}
       />
       <Insight
         label={t(($) => $.charts.heatmap_most_active_weekday)}
@@ -323,7 +356,7 @@ function InsightsRow({
           busyDayIndex === null ? "—" : (weekdayLabels[busyDayIndex] ?? "—")
         }
         sub={busyDayIndex !== null
-          ? t(($) => $.charts.heatmap_average, { value: formatUsd(busyDayAvg) })
+          ? t(($) => $.charts.heatmap_average, { value: fmt(busyDayAvg) })
           : null}
       />
       <Insight
@@ -332,12 +365,12 @@ function InsightsRow({
           quietDayIndex === null ? "—" : (weekdayLabels[quietDayIndex] ?? "—")
         }
         sub={quietDayIndex !== null
-          ? t(($) => $.charts.heatmap_average, { value: formatUsd(quietDayAvg) })
+          ? t(($) => $.charts.heatmap_average, { value: fmt(quietDayAvg) })
           : null}
       />
       <Insight
         label={t(($) => $.charts.heatmap_window_total, { count: windowDays })}
-        value={formatUsd(totalCost)}
+        value={fmt(totalCost)}
       />
     </dl>
   );

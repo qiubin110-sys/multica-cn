@@ -12,9 +12,12 @@ const FIVE_MINUTES_MS = 5 * 60 * 1000;
 const LONG_OFFLINE_THRESHOLD_MS = 6 * 24 * 3600 * 1000; // 6 days
 
 export function deriveRuntimeHealth(
-  runtime: Pick<AgentRuntime, "status" | "last_seen_at">,
+  runtime: Pick<AgentRuntime, "status" | "last_seen_at" | "active_agent_count">,
   now: number,
 ): RuntimeHealth {
+  // Dormant runtimes are not "online" for health purposes: no active agent is
+  // bound, so the daemon pauses probes. Older backends omit the count.
+  if (runtime.active_agent_count === 0) return "idle";
   if (runtime.status === "online") return "online";
 
   // No last_seen timestamp ever recorded — treat as long-offline. This is

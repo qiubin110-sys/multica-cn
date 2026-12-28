@@ -66,9 +66,10 @@ interface RuntimeMachineDraft {
 
 const HEALTH_SEVERITY: Record<RuntimeHealth, number> = {
   online: 0,
-  recently_lost: 1,
-  offline: 2,
-  long_offline: 3,
+  idle: 1,
+  recently_lost: 2,
+  offline: 3,
+  long_offline: 4,
 };
 
 export function splitRuntimeName(name: string): {
@@ -236,15 +237,25 @@ function finalizeRuntimeMachine(
     deriveRuntimeHealth(runtime, options.now),
   );
   const onlineCount = healthByRuntime.filter((h) => h === "online").length;
-  const issueCount = runtimes.length - onlineCount;
-  const health =
-    onlineCount > 0
-      ? "online"
-      : healthByRuntime.reduce<RuntimeHealth>(
-          (worst, current) =>
-            HEALTH_SEVERITY[current] > HEALTH_SEVERITY[worst] ? current : worst,
-          "recently_lost",
-        );
+  const idleCount = healthByRuntime.filter((h) => h === "idle").length;
+  const issueHealth = healthByRuntime.filter(
+    (h) => h !== "online" && h !== "idle",
+  );
+  const issueCount = issueHealth.length;
+  let health: RuntimeHealth;
+  if (onlineCount > 0) {
+    health = "online";
+  } else if (issueCount > 0) {
+    health = issueHealth.reduce<RuntimeHealth>(
+      (worst, current) =>
+        HEALTH_SEVERITY[current] > HEALTH_SEVERITY[worst] ? current : worst,
+      "recently_lost",
+    );
+  } else if (idleCount > 0) {
+    health = "idle";
+  } else {
+    health = "recently_lost";
+  }
   const workload = runtimes.reduce(
     (sum, runtime) => {
       const entry = options.workloadByRuntimeId?.get(runtime.id);

@@ -58,6 +58,9 @@ import { HealthBadge, HealthIcon, shortDaemonId, useHealthLabel } from "./shared
 import { ProviderLogo } from "./provider-logo";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { UsageSection } from "./usage-section";
+import { RuntimeTaskUsageSection } from "./runtime-task-usage-section";
+import { DoubaoUsageSection } from "./doubao-usage-section";
+import { WorkBuddyUsageSection } from "./workbuddy-usage-section";
 import { RateLimitSection } from "./rate-limit-section";
 import { DeleteRuntimeDialog } from "./delete-runtime-dialog";
 import { RuntimeAccessEditor, RuntimeAccessReadout } from "./runtime-access-editor";
@@ -148,10 +151,35 @@ export function RuntimeDetail({
   const isRuntimeOwner = user && runtime.owner_id === user.id;
   const canEditRuntime = isAdmin || isRuntimeOwner;
   const canReadRuntime = isRuntimeUsableForUser(runtime, user?.id ?? null);
+  // Doubao's CLI does not report per-task token usage, so its runtime-scoped
+  // usage panel is built from the tasks this runtime executed (same template
+  // as other runtimes). Account-wide official points stay in a separate,
+  // clearly-labelled section below — they include other devices/clients and
+  // must not masquerade as this runtime's spend.
   const usage = canReadRuntime && (
-    <ObjectSection title={t(($) => $.detail.usage_title)}>
-      <UsageSection runtime={runtime} />
-    </ObjectSection>
+    <>
+      <ObjectSection title={t(($) => $.detail.usage_title)}>
+        {runtime.provider === "doubao" || runtime.provider === "workbuddy" ? (
+          <RuntimeTaskUsageSection runtime={runtime} />
+        ) : (
+          <UsageSection runtime={runtime} />
+        )}
+      </ObjectSection>
+      {runtime.provider === "doubao" && (
+        <ObjectSection
+          title={t(($) => $.usage.doubao_official_section_title)}
+        >
+          <DoubaoUsageSection runtime={runtime} />
+        </ObjectSection>
+      )}
+      {runtime.provider === "workbuddy" && (
+        <ObjectSection
+          title={t(($) => $.usage.workbuddy_official_section_title)}
+        >
+          <WorkBuddyUsageSection runtime={runtime} />
+        </ObjectSection>
+      )}
+    </>
   );
   const runtimeProfile: RuntimeProfile | null = runtime.profile_id
     ? profiles.find((p) => p.id === runtime.profile_id) ?? null
@@ -420,7 +448,7 @@ function RuntimeProperties({
             <>
               <HealthIcon health={health} />
               <span className="truncate">
-                {health === "online" ? healthLabel(health) : `${healthLabel(health)} · ${lastSeen}`}
+                {health === "online" || health === "idle" ? healthLabel(health) : `${healthLabel(health)} · ${lastSeen}`}
               </span>
             </>
           )}

@@ -180,16 +180,20 @@ export function partitionRuntimeQuotas(
 
 function PopoverWindowMeter({
   view,
+  detail,
+  note,
   muted,
 }: {
   view: RateLimitWindowView;
+  detail?: string;
+  note?: string;
   muted?: boolean;
 }) {
   const text = useRateLimitText();
   const label = text.windowLabel(view.window);
   const usageShort = text.usageShort(view);
-  const reset = view.hasReset ? null : text.reset(view);
-  const verdict = !muted ? text.verdictShort(view) : null;
+  const secondary = note ?? (view.hasReset ? null : text.reset(view));
+  const verdict = !muted && !detail ? text.verdictShort(view) : null;
   const remaining = view.hasReset ? 100 : view.limited ? 0 : (view.remaining ?? 0);
 
   return (
@@ -209,7 +213,7 @@ function PopoverWindowMeter({
           >
             {usageShort ?? "—"}
           </span>
-          {reset && <span className="text-micro text-muted-foreground">{reset}</span>}
+          {secondary && <span className="text-micro text-muted-foreground">{secondary}</span>}
         </div>
       </div>
 
@@ -241,9 +245,9 @@ function PopoverWindowMeter({
         )}
       </div>
 
-      {verdict && (
-        <p className={cn("truncate text-micro", TEXT_TONE[verdict.tone] || "text-muted-foreground")}>
-          {verdict.text}
+      {(detail || verdict) && (
+        <p className={cn("truncate text-micro", verdict ? TEXT_TONE[verdict.tone] || "text-muted-foreground" : "text-muted-foreground")}>
+          {detail ?? verdict?.text}
         </p>
       )}
     </div>
@@ -262,6 +266,19 @@ function PopoverRuntimeCard({
   const text = useRateLimitText();
   const credits = entry.rateLimits.credits;
   const showCredits = hasActiveRateLimitCredits(credits);
+  const walletToday =
+    credits?.today_used && credits.today_total ? credits : undefined;
+  const todayDetail = walletToday
+    ? text.t(($) => $.rate_limits.today_used_detail, {
+        used: walletToday.today_used!,
+        remaining: text.creditBalance(walletToday.balance),
+      })
+    : undefined;
+  const totalNote = walletToday
+    ? text.t(($) => $.rate_limits.total_quota, {
+        amount: walletToday.today_total!,
+      })
+    : undefined;
 
   return (
     <div className="space-y-2.5 px-4 py-3">
@@ -300,10 +317,12 @@ function PopoverRuntimeCard({
           <PopoverWindowMeter
             key={`${view.window.kind}-${view.window.label ?? idx}`}
             view={view}
+            detail={todayDetail ?? view.window.detail}
+            note={totalNote}
             muted={muted}
           />
         ))}
-        {showCredits && credits && (
+        {showCredits && credits && !walletToday && (
           <div className="flex items-center justify-between text-caption text-muted-foreground">
             <span>{text.t(($) => $.rate_limits.credits)}</span>
             <span className="tabular-nums text-foreground">

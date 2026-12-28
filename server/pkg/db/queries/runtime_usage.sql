@@ -73,6 +73,25 @@ WHERE atq.runtime_id = $1
 GROUP BY atq.agent_id, LOWER(tu.provider), tu.model
 ORDER BY atq.agent_id, LOWER(tu.provider), tu.model;
 
+-- name: ListRuntimeTaskUsageDaily :many
+-- Daily task-run aggregates scoped to one runtime. Used for providers whose
+-- CLI does not report per-task tokens (currently Doubao): the runtime detail
+-- page still gets a runtime-scoped "when / by agent / by model" view, based on
+-- the tasks this runtime actually executed rather than account-wide points.
+SELECT
+    DATE(atq.started_at AT TIME ZONE @tz::text) AS date,
+    atq.agent_id,
+    COALESCE(a.model, '')::text AS model,
+    COUNT(*)::int AS task_count,
+    COALESCE(SUM(GREATEST(EXTRACT(EPOCH FROM (COALESCE(atq.completed_at, atq.started_at) - atq.started_at)), 0)), 0)::bigint AS duration_seconds
+FROM agent_task_queue atq
+LEFT JOIN agent a ON a.id = atq.agent_id
+WHERE atq.runtime_id = $1
+  AND atq.started_at IS NOT NULL
+  AND atq.started_at >= @since::timestamptz
+GROUP BY DATE(atq.started_at AT TIME ZONE @tz::text), atq.agent_id, COALESCE(a.model, '')
+ORDER BY DATE(atq.started_at AT TIME ZONE @tz::text) DESC, task_count DESC;
+
 -- name: GetRuntimeUsageByHour :many
 -- Per-(hour, model) token aggregates (hour ∈ 0..23) for a runtime since a
 -- cutoff. Powers the "By hour" tab — shows when in the day this runtime is

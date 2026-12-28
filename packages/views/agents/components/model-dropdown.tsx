@@ -67,6 +67,10 @@ export function ModelDropdown({
     () => modelsQuery.data?.models ?? [],
     [modelsQuery.data],
   );
+  const selectedModel = useMemo(
+    () => models.find((m) => m.id === value),
+    [models, value],
+  );
   const grouped = useMemo(() => groupByProvider(models), [models]);
   // Advisory only — never merged into `models`, so nothing below can select one.
   const unavailableModels = useMemo(
@@ -177,6 +181,11 @@ export function ModelDropdown({
                 box height calc would otherwise leave them ~1px misaligned. */}
             <div className="flex items-center gap-2">
               <span className="min-w-0 truncate font-medium">{triggerLabel}</span>
+              {selectedModel?.multiplier && (
+                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-micro font-medium tabular-nums text-muted-foreground">
+                  {selectedModel.multiplier}
+                </span>
+              )}
             </div>
             {value && (
               <div className="truncate text-caption text-muted-foreground">
@@ -234,6 +243,11 @@ export function ModelDropdown({
                           </div>
                         )}
                       </div>
+                      {m.multiplier && (
+                        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-micro font-medium tabular-nums text-muted-foreground">
+                          {m.multiplier}
+                        </span>
+                      )}
                       {m.id === value && (
                         <Check className="h-4 w-4 shrink-0 text-primary" />
                       )}

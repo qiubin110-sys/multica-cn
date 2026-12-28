@@ -21,8 +21,41 @@ type RateLimitSnapshot struct {
 	Status  string            `json:"status,omitempty"`
 	Windows []RateLimitWindow `json:"windows"`
 	Credits *RateLimitCredits `json:"credits,omitempty"`
+	// Usage optionally carries an account-level consumption summary for
+	// providers that expose official usage statistics without per-task token
+	// reporting (Doubao). It rides along with the periodic snapshot so the
+	// runtime page can render a usage panel without a second schedule.
+	Usage *RateLimitUsage `json:"usage,omitempty"`
+	// AccountCredits optionally carries an account-wide points/credits balance
+	// from the provider's billing endpoint (WorkBuddy). Like Usage, it is
+	// account-wide and must never be presented as this runtime's task spend.
+	AccountCredits *RateLimitAccountCredits `json:"account_credits,omitempty"`
 	// ObservedAt is when the backend last merged an update into the snapshot.
 	ObservedAt time.Time `json:"observed_at"`
+}
+
+// RateLimitAccountCredits is a provider-billed points balance broken down by
+// package (WorkBuddy). Credits never pretend to be a per-task token ledger.
+type RateLimitAccountCredits struct {
+	Provider      string                    `json:"provider,omitempty"`
+	Total         float64                   `json:"total"`
+	TotalSize     float64                   `json:"total_size"`
+	Used          float64                   `json:"used"`
+	Currency      string                    `json:"currency,omitempty"`
+	Enterprise    bool                      `json:"enterprise,omitempty"`
+	Packages      []RateLimitCreditPackage  `json:"packages,omitempty"`
+	NearestExpiry *time.Time                `json:"nearest_expiry,omitempty"`
+	UpdatedAt     time.Time                 `json:"updated_at"`
+}
+
+// RateLimitCreditPackage is one billing package row.
+type RateLimitCreditPackage struct {
+	Name      string     `json:"name"`
+	Remain    float64    `json:"remain"`
+	Size      float64    `json:"size"`
+	Monthly   bool       `json:"monthly,omitempty"`
+	RefreshAt *time.Time `json:"refresh_at,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
 // RateLimitWindow is one limit window, such as the 5-hour session or the
@@ -34,18 +67,49 @@ type RateLimitWindow struct {
 	Label string `json:"label,omitempty"`
 	// UsedPercent is 0-100. Providers can report slightly more than 100 when
 	// usage runs past the cap.
-	UsedPercent   *float64   `json:"used_percent,omitempty"`
+	UsedPercent *float64 `json:"used_percent,omitempty"`
+	// Detail is an optional provider-supplied human-readable usage line (for
+	// example Doubao's "已用 449 / 9,000" package-credit count) rendered below
+	// the progress bar when the UI has no richer per-window field.
+	Detail        string     `json:"detail,omitempty"`
 	WindowMinutes int64      `json:"window_minutes,omitempty"`
 	ResetsAt      *time.Time `json:"resets_at,omitempty"`
 	Status        string     `json:"status,omitempty"`
 }
 
 // RateLimitCredits is a prepaid balance that keeps the agent running after
-// the plan's windows are exhausted (Codex credits).
+// the plan's windows are exhausted (Codex credits), or a pay-as-you-go wallet
+// balance (DeepSeek Harness).
 type RateLimitCredits struct {
 	HasCredits bool   `json:"has_credits"`
 	Unlimited  bool   `json:"unlimited"`
 	Balance    string `json:"balance,omitempty"`
+	// TodayUsed / TodayTotal describe today's local-day spend against the
+	// starting balance (balance + today's spend). Optional; only providers
+	// that expose a daily usage breakdown report them.
+	TodayUsed  string `json:"today_used,omitempty"`
+	TodayTotal string `json:"today_total,omitempty"`
+}
+
+// RateLimitUsage is an account-level consumption summary supplied by a
+// provider's official usage statistics. Amounts are in provider points.
+type RateLimitUsage struct {
+	// Unit identifies the denomination; currently always "points".
+	Unit string `json:"unit"`
+	// Days is the trailing window covered by Daily.
+	Days     int                 `json:"days"`
+	Total    float64             `json:"total"`
+	Deducted float64             `json:"deducted"`
+	Exempted float64             `json:"exempted"`
+	Daily    []RateLimitUsageDay `json:"daily"`
+}
+
+// RateLimitUsageDay is one calendar day (Beijing time for Doubao) of usage.
+type RateLimitUsageDay struct {
+	Date     string  `json:"date"`
+	Total    float64 `json:"total"`
+	Deducted float64 `json:"deducted"`
+	Exempted float64 `json:"exempted"`
 }
 
 // Rate-limit window kinds. The UI labels windows by kind, so a provider's own

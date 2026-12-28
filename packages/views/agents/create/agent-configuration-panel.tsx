@@ -32,6 +32,8 @@ import { CharCounter } from "../components/char-counter";
 import { ServiceTierSettingField } from "../components/inspector/service-tier-setting-field";
 import { ThinkingSettingField } from "../components/inspector/thinking-prop-row";
 import { ModelDropdown } from "../components/model-dropdown";
+import { DoubaoAccountCard } from "../components/doubao-account-card";
+import { WorkBuddyAccountCard } from "../components/workbuddy-account-card";
 import { QoderAgentSelect } from "../components/qoder-agent-select";
 import { RuntimePicker } from "../components/runtime-picker";
 import { SkillMultiSelect } from "../components/skill-multi-select";
@@ -291,6 +293,24 @@ export function AgentConfigurationPanel({
             disabled={runtimeLocked}
             onChange={onChange}
           />
+          {selectedRuntime?.provider === "doubao" ? (
+            <div className="border-t px-4 py-4">
+              <DoubaoAccountCard
+                runtimeId={selectedRuntime.id}
+                canEdit={!runtimeLocked}
+                compact
+              />
+            </div>
+          ) : null}
+          {selectedRuntime?.provider === "workbuddy" ? (
+            <div className="border-t px-4 py-4">
+              <WorkBuddyAccountCard
+                runtimeId={selectedRuntime.id}
+                canEdit={!runtimeLocked}
+                compact
+              />
+            </div>
+          ) : null}
         </SettingsCard>
       </SettingsSection>
 

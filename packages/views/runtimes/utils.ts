@@ -111,11 +111,21 @@ export function cacheHitRatePercent(
   return percent === 100 ? 100 : Math.min(Math.round(percent), 99);
 }
 
-// Cents below $100, whole dollars above — two decimals on a four-figure spend
-// is noise, and dropping them below $100 would round most single runs to $0.
+// DeepSeek Harness bills in CNY, so its usage surfaces render the yuan sign
+// while every other provider keeps the USD default.
+export function currencyForProvider(provider?: string | null): "$" | "¥" {
+  return provider === "dsh" ? "¥" : "$";
+}
+
+// Two decimals below 100, whole units above — two decimals on a four-figure
+// spend is noise, and dropping them below 100 would round most single runs.
+export function formatCurrency(n: number, currency = "$"): string {
+  if (n >= 100) return `${currency}${n.toFixed(0)}`;
+  return `${currency}${n.toFixed(2)}`;
+}
+
 export function formatUsd(n: number): string {
-  if (n >= 100) return `$${n.toFixed(0)}`;
-  return `$${n.toFixed(2)}`;
+  return formatCurrency(n, "$");
 }
 
 export function formatCredits(n: number): string {

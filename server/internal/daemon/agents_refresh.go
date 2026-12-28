@@ -4,15 +4,18 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
 // agentDiscoveryInterval is how often a running daemon re-checks which agent
 // CLIs are installed. A round is a handful of exec.LookPath calls — the
 // login-shell fallback is separately rate-limited by the much longer
-// shellResolveTTL — so this can be short enough that installing a CLI feels
-// immediate. Overridable for tests.
-var agentDiscoveryInterval = 2 * time.Minute
+// shellResolveTTL. Overridable for tests.
+//
+// 本机定制（2026-12-27）：上游为 2 分钟，这里放宽到 1 小时。CLI 安装/卸载频率
+// 很低，启动时仍会立即探测一次；新装 CLI 后若不想等，可重启 Multica 服务。
+var agentDiscoveryInterval = 1 * time.Hour
 
 // agentConvergeMaxBackoff caps the retry delay for a discovered provider that
 // keeps failing to register (permanently below the minimum supported version, a
@@ -21,6 +24,13 @@ var agentDiscoveryInterval = 2 * time.Minute
 // expensive half — version probes plus one register call per workspace — backs
 // off, so a stuck provider cannot turn into a busy loop. Overridable for tests.
 var agentConvergeMaxBackoff = 30 * time.Minute
+
+// agentMissingRetryInterval bounds how long a discovered CLI that has no
+// runtime yet can stay missing after its blocker (account login, VPN gate,
+// DSH profile) clears. The regular discovery tick stays at the cheap 1h
+// cadence; this ticker only probes the small set of still-missing providers
+// and invokes the full convergence round once one of them answers OK.
+var agentMissingRetryInterval = 2 * time.Minute
 
 // agentVersionRefreshInterval is how often a running daemon re-probes the
 // version of every agent CLI it already has registered, so an in-place upgrade
@@ -33,14 +43,10 @@ var agentConvergeMaxBackoff = 30 * time.Minute
 // wrappers have visible side effects when run — so it is the one worth
 // lengthening if background probing needs to get cheaper.
 //
-// It is not lengthened further than selfReloadCheckInterval, though, because
-// the round does more than refresh a displayed version string: it also keys
-// version-sensitive launch policy, and it is what confirms a CLI has dropped
-// below its minimum supported version and must stop being given work. The
-// interval is therefore also the window in which an unsupported CLI keeps
-// claiming tasks, which is why this tracks the reload check rather than being
-// pushed out on cost grounds alone.
-var agentVersionRefreshInterval = 10 * time.Minute
+// 本机定制（2026-12-27）：上游为 10 分钟，这里放宽到 6 小时。CLI 版本发布周期
+// 很长，频繁跑 `--version`（尤其 DSH 要拉起 Electron）意义不大。代价是 CLI 原地
+// 升级后最多 6 小时才被版本复检发现；需要立刻生效时重启 Multica 服务即可。
+var agentVersionRefreshInterval = 6 * time.Hour
 
 // agentDiscoveryLoop keeps the registered runtime set converged on the agent
 // CLIs actually installed on this machine, so a CLI installed while the daemon
@@ -65,6 +71,8 @@ func (d *Daemon) agentDiscoveryLoop(ctx context.Context) {
 	defer ticker.Stop()
 	versionTicker := time.NewTicker(agentVersionRefreshInterval)
 	defer versionTicker.Stop()
+	missingTicker := time.NewTicker(agentMissingRetryInterval)
+	defer missingTicker.Stop()
 
 	var (
 		backoff   time.Duration
@@ -79,6 +87,8 @@ func (d *Daemon) agentDiscoveryLoop(ctx context.Context) {
 			return
 		case <-versionTicker.C:
 			d.refreshAgentVersions(ctx)
+		case now := <-missingTicker.C:
+			d.retryMissingProviders(ctx, &backoff, &nextRetry, now)
 		case now := <-ticker.C:
 			// Forced by disagreement between two live states, not by a change
 			// since the last look: a profile removed between two observations,
@@ -267,18 +277,68 @@ func nextConvergeBackoff(current time.Duration) time.Duration {
 	return next
 }
 
+// retryMissingProviders is the bounded retry path for CLIs that were
+// discovered but could not be registered yet (for example a CLI whose account
+// session was temporarily unavailable at daemon startup, or a provider whose
+// agent was archived and then restored). It probes only the providers that are
+// still missing instead of re-running the whole version/account probe round,
+// then hands off to the regular full convergence once one answers OK so the
+// complete built-in runtime set is registered together.
+func (d *Daemon) retryMissingProviders(
+	ctx context.Context,
+	backoff *time.Duration,
+	nextRetry *time.Time,
+	now time.Time,
+) {
+	missing := d.providersMissingRuntimes()
+	if len(missing) == 0 {
+		return
+	}
+	available := d.agents()
+	for _, name := range missing {
+		entry, ok := available[name]
+		if !ok {
+			continue
+		}
+		probe := d.probeBuiltinRuntime(ctx, name, entry)
+		if probe.verdict != builtinProbeOK {
+			continue
+		}
+		d.convergeAgentRuntimes(ctx, backoff, nextRetry, now, true)
+		return
+	}
+}
+
 // agents returns the current built-in agent availability set.
 //
 // The returned map is shared and MUST NOT be mutated: refreshAgentAvailability
 // publishes a whole new map rather than editing this one, which is what makes
 // unlocked reads from task-execution paths safe.
 func (d *Daemon) agents() map[string]AgentEntry {
+	var raw map[string]AgentEntry
 	if m := d.agentsAvailable.Load(); m != nil {
-		return *m
+		raw = *m
+	} else {
+		// Zero-value Daemon (tests construct one directly): fall back to the
+		// startup config so behavior matches the pre-refresh code path.
+		raw = d.cfg.Agents
 	}
-	// Zero-value Daemon (tests construct one directly): fall back to the
-	// startup config so behavior matches the pre-refresh code path.
-	return d.cfg.Agents
+	// VPN gate: providers currently forced offline (VPN down / egress probe not
+	// passed) are hidden from the availability set, so every registration path
+	// (initial register, discovery convergence, version refresh, workspace sync)
+	// naturally skips them. See vpngate.go.
+	snap := d.vpnGate.blockedSnapshot.Load()
+	if snap == nil || len(*snap) == 0 || len(raw) == 0 {
+		return raw
+	}
+	filtered := make(map[string]AgentEntry, len(raw))
+	for name, entry := range raw {
+		if (*snap)[name] {
+			continue
+		}
+		filtered[name] = entry
+	}
+	return filtered
 }
 
 // setSkippedAgents replaces the diagnostic "discovered but not registered" set
@@ -759,6 +819,11 @@ func (d *Daemon) providersMissingRuntimes() []string {
 			registered[rt.Provider] = struct{}{}
 		}
 		for name := range available {
+			if d.activeInfoKnown {
+				if _, ok := d.activeProviders[strings.ToLower(strings.TrimSpace(name))]; !ok {
+					continue
+				}
+			}
 			if _, ok := registered[name]; !ok {
 				missing[name] = struct{}{}
 			}

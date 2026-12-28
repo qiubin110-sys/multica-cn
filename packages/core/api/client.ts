@@ -137,6 +137,7 @@ import type {
   ListMcpCallLogsResponse,
   McpOAuthGrant,
   RuntimeUsage,
+  RuntimeTaskUsageDaily,
   RuntimeUsageByAgent,
   DashboardUsageDaily,
   DashboardUsageByAgent,
@@ -159,6 +160,8 @@ import type {
   TaskTranscriptPurge,
   RuntimeRateLimitsResponse,
   WorkspaceRuntimeRateLimitsResponse,
+  DoubaoAccountStatus,
+  WorkBuddyAccountStatus,
   Attachment,
   ChatSession,
   ChatPinnedAgent,
@@ -482,8 +485,11 @@ import {
   ListWebhookDeliveriesResponseSchema,
   RuntimeUsageByAgentListSchema,
   RuntimeUsageListSchema,
+  RuntimeTaskUsageDailyListSchema,
   RuntimeRateLimitsResponseSchema,
   WorkspaceRuntimeRateLimitsResponseSchema,
+  DoubaoAccountStatusSchema,
+  WorkBuddyAccountStatusSchema,
   RuntimeUpdateSchema,
   ActiveRuntimeUpdateResponseSchema,
   RuntimeRestartSchema,
@@ -1155,6 +1161,21 @@ async function answerOrTimeout(request: Promise<Response>): Promise<Response> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+export interface LocalVPNSettings {
+  enabled: boolean;
+  executable_path: string;
+  proxy_url: string;
+}
+
+export interface LocalVPNStatus extends LocalVPNSettings {
+  config_path: string;
+  executable_exists: boolean;
+  proxy_reachable: boolean;
+  proxy_scheme: string;
+  proxy_host: string;
+  proxy_port: number;
 }
 
 export class ApiClient {
@@ -3260,6 +3281,11 @@ export class ApiClient {
     return this.fetch(`/api/agents/${id}/restore`, { method: "POST" });
   }
 
+  /** Permanently delete an archived agent and its private runtime data. */
+  async deleteAgent(id: string): Promise<void> {
+    await this.fetch(`/api/agents/${id}`, { method: "DELETE" });
+  }
+
   // Bulk-cancel every active task (queued/dispatched/running) for the agent.
   // Permission: agent owner or workspace admin/owner. Server returns the
   // count of cancelled rows; broadcasts task:cancelled for each so other
@@ -3962,6 +3988,60 @@ export class ApiClient {
     );
   }
 
+  async getDoubaoAccount(runtimeId: string): Promise<DoubaoAccountStatus> {
+    const raw = await this.fetch<unknown>(
+      `/api/runtimes/${runtimeId}/doubao-account`,
+    );
+    return parseWithFallback<DoubaoAccountStatus>(
+      raw,
+      DoubaoAccountStatusSchema,
+      { provider: "doubao", configured: false, state: "idle", running: false },
+      { endpoint: "GET /api/runtimes/:id/doubao-account" },
+    );
+  }
+
+  async startDoubaoAccountLogin(
+    runtimeId: string,
+  ): Promise<DoubaoAccountStatus> {
+    const raw = await this.fetch<unknown>(
+      `/api/runtimes/${runtimeId}/doubao-account/login`,
+      { method: "POST" },
+    );
+    return parseWithFallback<DoubaoAccountStatus>(
+      raw,
+      DoubaoAccountStatusSchema,
+      { provider: "doubao", configured: false, state: "starting", running: true },
+      { endpoint: "POST /api/runtimes/:id/doubao-account/login" },
+    );
+  }
+
+  async getWorkBuddyAccount(runtimeId: string): Promise<WorkBuddyAccountStatus> {
+    const raw = await this.fetch<unknown>(
+      `/api/runtimes/${runtimeId}/workbuddy-account`,
+    );
+    return parseWithFallback<WorkBuddyAccountStatus>(
+      raw,
+      WorkBuddyAccountStatusSchema,
+      { provider: "workbuddy", configured: false, state: "idle", running: false },
+      { endpoint: "GET /api/runtimes/:id/workbuddy-account" },
+    );
+  }
+
+  async startWorkBuddyAccountLogin(
+    runtimeId: string,
+  ): Promise<WorkBuddyAccountStatus> {
+    const raw = await this.fetch<unknown>(
+      `/api/runtimes/${runtimeId}/workbuddy-account/login`,
+      { method: "POST" },
+    );
+    return parseWithFallback<WorkBuddyAccountStatus>(
+      raw,
+      WorkBuddyAccountStatusSchema,
+      { provider: "workbuddy", configured: false, state: "starting", running: true },
+      { endpoint: "POST /api/runtimes/:id/workbuddy-account/login" },
+    );
+  }
+
   async getRuntimeUsage(
     runtimeId: string,
     params?: { days?: number; tz?: string },
@@ -3978,6 +4058,24 @@ export class ApiClient {
     return parseWithFallback<RuntimeUsage[]>(raw, RuntimeUsageListSchema, [], {
       endpoint: "GET /api/runtimes/:id/usage",
     });
+  }
+
+  async getRuntimeTaskUsage(
+    runtimeId: string,
+    params?: { days?: number; tz?: string },
+  ): Promise<RuntimeTaskUsageDaily[]> {
+    const search = new URLSearchParams();
+    if (params?.days) search.set("days", String(params.days));
+    if (params?.tz) search.set("tz", params.tz);
+    const raw = await this.fetch<unknown>(
+      `/api/runtimes/${runtimeId}/activity-usage?${search}`,
+    );
+    return parseWithFallback<RuntimeTaskUsageDaily[]>(
+      raw,
+      RuntimeTaskUsageDailyListSchema,
+      [],
+      { endpoint: "GET /api/runtimes/:id/activity-usage" },
+    );
   }
 
   async getRuntimeUsageByAgent(
@@ -4762,6 +4860,29 @@ export class ApiClient {
       method: "PATCH",
       body: JSON.stringify(data),
     });
+  }
+
+  async getLocalVPNSettings(workspaceId: string): Promise<LocalVPNStatus> {
+    return this.fetch(`/api/workspaces/${workspaceId}/local-vpn/`);
+  }
+
+  async updateLocalVPNSettings(workspaceId: string, data: LocalVPNSettings): Promise<LocalVPNStatus> {
+    return this.fetch(`/api/workspaces/${workspaceId}/local-vpn/`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    });
+  }
+
+  async startLocalVPN(workspaceId: string): Promise<LocalVPNStatus> {
+    return this.fetch(`/api/workspaces/${workspaceId}/local-vpn/start`, { method: "POST" });
+  }
+
+  async stopLocalVPN(workspaceId: string): Promise<LocalVPNStatus> {
+    return this.fetch(`/api/workspaces/${workspaceId}/local-vpn/stop`, { method: "POST" });
+  }
+
+  async browseLocalVPNExecutable(workspaceId: string): Promise<{ path: string }> {
+    return this.fetch(`/api/workspaces/${workspaceId}/local-vpn/browse`, { method: "POST" });
   }
 
   async listPluginInstallations(workspaceId: string): Promise<PluginInstallationListResponse> {

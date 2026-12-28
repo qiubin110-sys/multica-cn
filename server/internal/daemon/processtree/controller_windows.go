@@ -14,6 +14,15 @@ import (
 
 const processTreeFinishTimeout = 5 * time.Second
 
+// createNewConsole allocates a fresh console for the child. Combined with
+// HideWindow=true (STARTF_USESHOWWINDOW + SW_HIDE) that console stays
+// off-screen, and any grandchildren spawned by a .cmd/.ps1 shim (cmd.exe,
+// node.exe, CLI wrappers) inherit the hidden console instead of allocating
+// their own visible one. HideWindow alone is not enough once the daemon runs
+// detached with no console of its own: without CREATE_NEW_CONSOLE the child
+// gets a console window that flashes in the foreground on every probe.
+const createNewConsole = 0x00000010
+
 type controller struct {
 	job windows.Handle
 }
@@ -49,6 +58,7 @@ func newController(cmd *exec.Cmd) (*controller, error) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.HideWindow = true
+	cmd.SysProcAttr.CreationFlags |= createNewConsole
 	return &controller{job: job}, nil
 }
 

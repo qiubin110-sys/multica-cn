@@ -265,6 +265,11 @@ var probeAgentCLIs = func() map[string]AgentEntry {
 	if e, ok := probe("MULTICA_CODEBUDDY_PATH", "codebuddy", "MULTICA_CODEBUDDY_MODEL"); ok {
 		agents["codebuddy"] = e
 	}
+	// WorkBuddy uses the CodeBuddy CLI bundled with the WorkBuddy desktop app
+	// through a wrapper that selects the lite WB bundle and platform auth file.
+	if e, ok := probe("MULTICA_WORKBUDDY_PATH", "workbuddy", "MULTICA_WORKBUDDY_MODEL"); ok {
+		agents["workbuddy"] = e
+	}
 	// agy 1.0.6 added a `--model` flag (MUL-3125), so Antigravity now takes a
 	// model env like every other backend. MULTICA_ANTIGRAVITY_MODEL seeds the
 	// daemon-wide default; its value is the exact `agy models` display string
@@ -309,6 +314,13 @@ var probeAgentCLIs = func() map[string]AgentEntry {
 	// daemon-wide default (e.g. grok-4.5).
 	if e, ok := probe("MULTICA_GROK_PATH", "grok", "MULTICA_GROK_MODEL"); ok {
 		agents["grok"] = e
+	}
+	// 豆包工作 CLI (`doubao`, domestic — not in the VPN-gated set), driven
+	// over ACP via `doubao acp serve --yolo`. MULTICA_DOUBAO_MODEL seeds the
+	// daemon-wide default (a model id from the signed-in account catalog, e.g.
+	// person-deepseek-v4-1-flash-261017 or seed-2-2-preview).
+	if e, ok := probe("MULTICA_DOUBAO_PATH", "doubao", "MULTICA_DOUBAO_MODEL"); ok {
+		agents["doubao"] = e
 	}
 	// Qwen Code (`qwen`) runs headlessly with -p and stream-json. Its native
 	// QWEN.md and .qwen/skills task context is prepared by execenv.
@@ -576,4 +588,489 @@ func probeDshMulticaProfile(ctx context.Context, executablePath string) dshProbe
 		}
 	}
 	return dshProbeResult{verdict: dshProbeUnavailable, detail: detail}
+}
+
+// dshModelCatalogFrame is the discovery frame a Multica-capable DSH profile
+// prints for `--list-models`. Only the frame type and the number of model
+// entries are read; the models themselves stay DSH's concern.
+type dshModelCatalogFrame struct {
+	Version int               `json:"v"`
+	Type    string            `json:"type"`
+	Models  []json.RawMessage `json:"models"`
+}
+
+// dshCatalogVerdict is what `dsh --profile multica --list-models` said about
+// whether the profile has a usable model credential.
+//
+// A DSH whose Multica bridge is installed, and whose `--probe` answers
+// protocol v1, can still be unusable: with no model credential (no
+// DEEPSEEK_API_KEY in the launching environment and no account login the
+// profile can use) the bridge boots fine, lists zero models, and every task
+// fails at launch with MISSING_CREDENTIAL. `--probe` says nothing about that,
+// so its pass alone used to register a runtime that answered every message
+// with "configuration incomplete".
+type dshCatalogVerdict int
+
+const (
+	// dshCatalogOK: the profile listed at least one model it can serve.
+	dshCatalogOK dshCatalogVerdict = iota
+	// dshCatalogEmpty: the profile answered with a valid models frame holding
+	// zero models — no usable credential. Confirmed and deterministic while
+	// the credential stays absent.
+	dshCatalogEmpty
+	// dshCatalogUnavailable: nothing usable was learned (timeout, exec error,
+	// unparseable output). Transient, says nothing about the credential.
+	dshCatalogUnavailable
+)
+
+type dshCatalogResult struct {
+	verdict dshCatalogVerdict
+	models  int
+	detail  string
+}
+
+// dshModelListTimeout bounds one `--list-models`. A profile with a credential
+// reaches the provider's /models endpoint while listing; without one it
+// answers from the bundled catalog or with an empty list.
+var dshModelListTimeout = 30 * time.Second
+
+// parseDshModelCatalogFrame returns the first decodable models frame in the
+// output.
+func parseDshModelCatalogFrame(output string) (dshModelCatalogFrame, bool) {
+	for _, line := range strings.Split(output, "\n") {
+		var frame dshModelCatalogFrame
+		if json.Unmarshal([]byte(line), &frame) != nil {
+			continue
+		}
+		if frame.Type == "models" {
+			return frame, true
+		}
+	}
+	return dshModelCatalogFrame{}, false
+}
+
+// probeDshModelCatalog asks the multica profile which models it can serve.
+// Zero models means no usable credential: the runtime cannot answer a single
+// turn and must not be advertised as online.
+func probeDshModelCatalog(ctx context.Context, executablePath string) dshCatalogResult {
+	if ctx.Err() != nil {
+		return dshCatalogResult{verdict: dshCatalogUnavailable, detail: "context canceled"}
+	}
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, dshModelListTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, executablePath, "--profile", dshMulticaProfileName, "--list-models")
+	// Same ownership as `--probe`: the CLI boots the whole profile (a process
+	// tree), so the tree runner is what keeps grandchildren from holding the
+	// stdout pipe open past the timeout.
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	runErr := processtree.Run(ctx, cmd, time.Second)
+
+	// The frame decides, not the exit status — a profile that printed a valid
+	// models frame has answered whatever it did on its way out.
+	if frame, ok := parseDshModelCatalogFrame(stdout.String()); ok {
+		if len(frame.Models) == 0 {
+			return dshCatalogResult{verdict: dshCatalogEmpty, models: 0}
+		}
+		return dshCatalogResult{verdict: dshCatalogOK, models: len(frame.Models)}
+	}
+	if parent.Err() != nil {
+		return dshCatalogResult{verdict: dshCatalogUnavailable, detail: "attempt canceled"}
+	}
+	return dshCatalogResult{verdict: dshCatalogUnavailable, detail: dshProbeDiagnostic(runErr, stdout.Bytes(), stderr.Bytes())}
+}
+
+// ---------------------------------------------------------------------------
+// Provider account availability probes
+// ---------------------------------------------------------------------------
+//
+// Every CLI the daemon advertises is probed in two layers:
+//
+//  1. Camp gate. Overseas providers (the VPN-gated set, MULTICA_VPN_GATE_PROVIDERS,
+//     default codex/grok/antigravity) are held offline by vpnGate until the local
+//     VPN listener is up and the one-shot egress probe through it passes;
+//     domestic providers (dsh) skip this layer entirely.
+//  2. Availability: the binary runs and reports a usable version (existing
+//     version probe), AND the CLI has a usable signed-in account and can list
+//     its models. Version alone only proves the binary starts — a CLI with no
+//     login would still be advertised online and fail every task.
+//
+// DSH's availability probe lives above (probeDshMulticaProfile + the model
+// catalog check); the three below cover the rest of this deployment.
+
+type accountProbeVerdict int
+
+const (
+	// accountProbeOK: the CLI answered and has a usable account / model catalog.
+	accountProbeOK accountProbeVerdict = iota
+	// accountProbeNotLoggedIn: the CLI answered and said there is no usable
+	// signed-in account (or listed no models for it). Confirmed while the state
+	// stays; demotable after confirmation.
+	accountProbeNotLoggedIn
+	// accountProbeUnavailable: nothing usable was learned (timeout, exec error,
+	// unparseable output). Transient — says nothing about the account.
+	accountProbeUnavailable
+)
+
+type accountProbeResult struct {
+	verdict accountProbeVerdict
+	models  int
+	detail  string
+}
+
+// Timeouts. A var so tests can shrink them instead of waiting out a real
+// timeout. Antigravity's `agy models` is the slowest (it may refresh the model
+// list over the network); codex's login check is local.
+var (
+	codexAccountProbeTimeout       = 20 * time.Second
+	grokAccountProbeTimeout        = 30 * time.Second
+	antigravityAccountProbeTimeout = 40 * time.Second
+	doubaoAccountProbeTimeout      = 20 * time.Second
+	museAccountProbeTimeout        = 20 * time.Second
+)
+
+// accountProbeTimeoutError marks an attempt that ran out of time rather than
+// answered. Kept as a sentinel so callers can tell a slow CLI from a broken
+// one without parsing error strings.
+var errAccountProbeTimeout = errors.New("account probe timed out")
+
+// probeProviderAccount runs the availability probe for one provider.
+// Providers without an entry are treated as OK (their status stays governed by
+// the version probe + VPN gate alone).
+func probeProviderAccount(ctx context.Context, provider, executablePath string) accountProbeResult {
+	switch provider {
+	case "codex":
+		return probeCodexAccount(ctx, executablePath)
+	case "grok":
+		return probeGrokAccount(ctx, executablePath)
+	case "antigravity":
+		return probeAntigravityAccount(ctx, executablePath)
+	case "doubao":
+		return probeDoubaoAccount(ctx, executablePath)
+	case "workbuddy":
+		return probeWorkBuddyAccount(ctx, executablePath)
+	case "muse":
+		return probeMuseAccount(ctx, executablePath)
+	default:
+		return accountProbeResult{verdict: accountProbeOK}
+	}
+}
+
+// runAccountProbeCommand launches the CLI with a bounded timeout and returns
+// what it printed. The returned timedOut is true when this call's own timeout
+// (not the parent round's cancellation) was what ended it.
+func runAccountProbeCommand(parent context.Context, executablePath string, timeout time.Duration, args ...string) (stdout, stderr string, runErr error, timedOut bool) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, executablePath, args...)
+	var out, errBuf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errBuf
+	runErr = processtree.Run(ctx, cmd, time.Second)
+	return out.String(), errBuf.String(), runErr, errors.Is(ctx.Err(), context.DeadlineExceeded)
+}
+
+// firstOutputLine returns the first non-empty trimmed line of the joined
+// outputs — used as the short detail attached to a not-logged-in verdict.
+func firstOutputLine(outputs ...string) string {
+	for _, out := range outputs {
+		for _, line := range strings.Split(out, "\n") {
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func outputMentionsAuthFailure(output string) bool {
+	lower := strings.ToLower(output)
+	for _, needle := range []string{
+		"not authenticated",
+		"not logged in",
+		"login required",
+		"please log in",
+		"please login",
+		"sign in to",
+		"unauthenticated",
+		"尚未完成身份验证",
+		"尚未登录",
+		"请先登录",
+		"未登录",
+		"登录失败",
+		"登录已过期",
+		"登录状态已过期",
+		"未通过验证",
+		"请运行 doubao login",
+		"auth token expired",
+	} {
+		if strings.Contains(lower, needle) || strings.Contains(output, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseCodexLoginStatus classifies `codex login status` output.
+// The success line is "Logged in using ChatGPT" (or an API key); a signed-out
+// CLI prints "Not logged in".
+func parseCodexLoginStatus(stdout, stderr string) accountProbeVerdict {
+	combined := stdout + "\n" + stderr
+	lower := strings.ToLower(combined)
+	if strings.Contains(lower, "not logged in") || outputMentionsAuthFailure(combined) {
+		return accountProbeNotLoggedIn
+	}
+	if strings.Contains(lower, "logged in") {
+		return accountProbeOK
+	}
+	return accountProbeUnavailable
+}
+
+func probeCodexAccount(parent context.Context, executablePath string) accountProbeResult {
+	if parent.Err() != nil {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: "context canceled"}
+	}
+	stdout, stderr, runErr, timedOut := runAccountProbeCommand(parent, executablePath, codexAccountProbeTimeout, "login", "status")
+	switch parseCodexLoginStatus(stdout, stderr) {
+	case accountProbeOK:
+		return accountProbeResult{verdict: accountProbeOK}
+	case accountProbeNotLoggedIn:
+		return accountProbeResult{verdict: accountProbeNotLoggedIn, detail: firstOutputLine(stdout, stderr)}
+	}
+	if parent.Err() != nil {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: "attempt canceled"}
+	}
+	if timedOut {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: errAccountProbeTimeout.Error()}
+	}
+	return accountProbeResult{verdict: accountProbeUnavailable, detail: dshProbeDiagnostic(runErr, []byte(stdout), []byte(stderr))}
+}
+
+// countListedModels counts the model lines of `grok models` output: the
+// lines starting with "*" or "-" that follow the "Available models" header.
+func countListedModels(output string) int {
+	count := 0
+	inList := false
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		lower := strings.ToLower(trimmed)
+		if strings.Contains(lower, "available models") || strings.Contains(trimmed, "可用模型") {
+			inList = true
+			continue
+		}
+		if !inList || trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "-") {
+			count++
+		}
+	}
+	return count
+}
+
+// parseGrokModelsOutput classifies `grok models` output (official 2.x prints
+// English; grok-zh printed Chinese). The CLI prints "You are not authenticated."
+// (or "尚未完成身份验证。") yet still exits 0 and lists a bundled model catalog,
+// so the message — not the exit status — decides.
+func parseGrokModelsOutput(stdout, stderr string) (accountProbeVerdict, int) {
+	combined := stdout + "\n" + stderr
+	if outputMentionsAuthFailure(combined) {
+		return accountProbeNotLoggedIn, 0
+	}
+	models := countListedModels(stdout)
+	if models > 0 {
+		return accountProbeOK, models
+	}
+	return accountProbeUnavailable, 0
+}
+
+func probeGrokAccount(parent context.Context, executablePath string) accountProbeResult {
+	if parent.Err() != nil {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: "context canceled"}
+	}
+	stdout, stderr, runErr, timedOut := runAccountProbeCommand(parent, executablePath, grokAccountProbeTimeout, "models")
+	verdict, models := parseGrokModelsOutput(stdout, stderr)
+	if verdict == accountProbeNotLoggedIn {
+		return accountProbeResult{verdict: accountProbeNotLoggedIn, detail: firstOutputLine(stdout, stderr)}
+	}
+	if verdict == accountProbeOK {
+		return accountProbeResult{verdict: accountProbeOK, models: models}
+	}
+	if parent.Err() != nil {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: "attempt canceled"}
+	}
+	if timedOut {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: errAccountProbeTimeout.Error()}
+	}
+	return accountProbeResult{verdict: accountProbeUnavailable, detail: dshProbeDiagnostic(runErr, []byte(stdout), []byte(stderr))}
+}
+
+// probeWorkBuddyAccount checks that the WorkBuddy wrapper starts and that the
+// platform-managed WorkBuddy login file exists. The account only goes online
+// after the scan login in the agent settings has saved credentials, so a
+// fresh runtime stays offline until the in-platform login completes.
+func probeWorkBuddyAccount(parent context.Context, executablePath string) accountProbeResult {
+	if parent.Err() != nil {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: "context canceled"}
+	}
+	if !agent.WorkBuddyCredentialConfigured() {
+		return accountProbeResult{verdict: accountProbeNotLoggedIn, detail: "workbuddy account not logged in"}
+	}
+	stdout, stderr, runErr, timedOut := runAccountProbeCommand(parent, executablePath, 15*time.Second, "--version")
+	if parent.Err() != nil {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: "attempt canceled"}
+	}
+	if timedOut {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: errAccountProbeTimeout.Error()}
+	}
+	if runErr != nil {
+		return accountProbeResult{verdict: accountProbeNotLoggedIn, detail: dshProbeDiagnostic(runErr, []byte(stdout), []byte(stderr))}
+	}
+	return accountProbeResult{verdict: accountProbeOK}
+}
+
+// doubaoAuthOutputLoggedIn reports whether `doubao auth status` gave a positive
+// signed-in signal. The CLI prints `登录成功，账号已通过验证` when the stored
+// credential is valid; anything else is not treated as proof of login (an
+// explicit failure is caught by outputMentionsAuthFailure first).
+func doubaoAuthOutputLoggedIn(output string) bool {
+	for _, needle := range []string{"登录成功", "已通过验证", "已登录", "logged in", "authenticated"} {
+		if strings.Contains(output, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// probeDoubaoAccount checks 豆包工作 CLI account availability in two layers:
+//  1. `doubao auth status` must report a verified signed-in account (a
+//     logged-out CLI says so / asks to run `doubao login`).
+//  2. `doubao model list --json` must list at least one usable model.
+func probeDoubaoAccount(parent context.Context, executablePath string) accountProbeResult {
+	if parent.Err() != nil {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: "context canceled"}
+	}
+	stdout, stderr, runErr, timedOut := runAccountProbeCommand(parent, executablePath, doubaoAccountProbeTimeout, "auth", "status")
+	combined := stdout + "\n" + stderr
+	if outputMentionsAuthFailure(combined) {
+		return accountProbeResult{verdict: accountProbeNotLoggedIn, detail: firstOutputLine(stdout, stderr)}
+	}
+	if !doubaoAuthOutputLoggedIn(combined) {
+		if parent.Err() != nil {
+			return accountProbeResult{verdict: accountProbeUnavailable, detail: "attempt canceled"}
+		}
+		if timedOut {
+			return accountProbeResult{verdict: accountProbeUnavailable, detail: errAccountProbeTimeout.Error()}
+		}
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: dshProbeDiagnostic(runErr, []byte(stdout), []byte(stderr))}
+	}
+
+	modelOut, modelErr, modelRunErr, modelTimedOut := runAccountProbeCommand(parent, executablePath, doubaoAccountProbeTimeout, "model", "list", "--json")
+	modelCombined := modelOut + "\n" + modelErr
+	if outputMentionsAuthFailure(modelCombined) {
+		return accountProbeResult{verdict: accountProbeNotLoggedIn, detail: firstOutputLine(modelOut, modelErr)}
+	}
+	if models := len(agent.ParseDoubaoModelCatalog(modelOut)); models > 0 {
+		return accountProbeResult{verdict: accountProbeOK, models: models}
+	}
+	if parent.Err() != nil {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: "attempt canceled"}
+	}
+	if modelTimedOut {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: errAccountProbeTimeout.Error()}
+	}
+	return accountProbeResult{verdict: accountProbeUnavailable, detail: dshProbeDiagnostic(modelRunErr, []byte(modelOut), []byte(modelErr))}
+}
+
+// parseAntigravityModelsOutput counts `agy models` rows. agy 1.1.11 emits
+// "id<TAB>display label"; older versions emit one value per line. Lines that
+// are status banners rather than model rows are skipped.
+func parseAntigravityModelsOutput(stdout string) int {
+	count := 0
+	for _, line := range strings.Split(stdout, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "fetching") || strings.HasPrefix(lower, "available models") ||
+			strings.HasPrefix(lower, "error") || strings.HasPrefix(trimmed, "错误") {
+			continue
+		}
+		if strings.Contains(trimmed, "\t") {
+			count++
+			continue
+		}
+		// Legacy one-per-line output: a bare model id with no spaces.
+		if !strings.ContainsAny(trimmed, " \t:") {
+			count++
+		}
+	}
+	return count
+}
+
+func probeAntigravityAccount(parent context.Context, executablePath string) accountProbeResult {
+	if parent.Err() != nil {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: "context canceled"}
+	}
+	stdout, stderr, runErr, timedOut := runAccountProbeCommand(parent, executablePath, antigravityAccountProbeTimeout, "models")
+	combined := stdout + "\n" + stderr
+	if outputMentionsAuthFailure(combined) {
+		return accountProbeResult{verdict: accountProbeNotLoggedIn, detail: firstOutputLine(stdout, stderr)}
+	}
+	if models := parseAntigravityModelsOutput(stdout); models > 0 {
+		return accountProbeResult{verdict: accountProbeOK, models: models}
+	}
+	if parent.Err() != nil {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: "attempt canceled"}
+	}
+	if timedOut {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: errAccountProbeTimeout.Error()}
+	}
+	return accountProbeResult{verdict: accountProbeUnavailable, detail: dshProbeDiagnostic(runErr, []byte(stdout), []byte(stderr))}
+}
+
+// parseMuseUsageOutput classifies `muse usage --json`. A signed-out Muse
+// exits non-zero with "muse usage: not logged in: run `muse login` first";
+// a signed-in account prints one JSON object describing the subscription
+// allowance. Exact auth failure text wins over exit status because the
+// launcher wraps the binary and propagates its exit code.
+func parseMuseUsageOutput(stdout, stderr string) accountProbeVerdict {
+	combined := stdout + "\n" + stderr
+	if outputMentionsAuthFailure(combined) {
+		return accountProbeNotLoggedIn
+	}
+	trimmed := strings.TrimSpace(stdout)
+	if trimmed == "" {
+		return accountProbeUnavailable
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil || len(payload) == 0 {
+		return accountProbeUnavailable
+	}
+	return accountProbeOK
+}
+
+// probeMuseAccount checks Meta Muse Code account availability via
+// `muse usage --json` (no model turn, network request through the daemon's
+// proxy env). Logged-out or unavailable accounts stay offline instead of
+// being advertised as online and failing every task.
+func probeMuseAccount(parent context.Context, executablePath string) accountProbeResult {
+	if parent.Err() != nil {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: "context canceled"}
+	}
+	stdout, stderr, runErr, timedOut := runAccountProbeCommand(parent, executablePath, museAccountProbeTimeout, "usage", "--json")
+	switch parseMuseUsageOutput(stdout, stderr) {
+	case accountProbeOK:
+		return accountProbeResult{verdict: accountProbeOK}
+	case accountProbeNotLoggedIn:
+		return accountProbeResult{verdict: accountProbeNotLoggedIn, detail: firstOutputLine(stdout, stderr)}
+	}
+	if parent.Err() != nil {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: "attempt canceled"}
+	}
+	if timedOut {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: errAccountProbeTimeout.Error()}
+	}
+	return accountProbeResult{verdict: accountProbeUnavailable, detail: dshProbeDiagnostic(runErr, []byte(stdout), []byte(stderr))}
 }
