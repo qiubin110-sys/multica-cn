@@ -11124,9 +11124,12 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	}
 	if localAssignment != nil && !localAssignment.UsesWorktree() {
 		promptOptions = append(promptOptions, WithInPlaceLocalDirectory())
-		if localAssignment.AgentHome {
+		switch {
+		case localAssignment.AgentHome:
 			promptOptions = append(promptOptions, WithAgentHomeWorkspace())
-		} else {
+		case localAssignment.SharedIssue:
+			promptOptions = append(promptOptions, WithSharedIssueWorkspace())
+		default:
 			promptOptions = append(promptOptions, WithProjectLocalDirectory())
 		}
 		if localDirectoryLockExempt(task) {

@@ -52,6 +52,9 @@ type localDirectoryAssignment struct {
 	// Such a workspace is still in-place and takes the per-path lock, but its
 	// task env root is disposable and must remain eligible for GC.
 	AgentHome bool
+	// SharedIssue is true when this assignment is the daemon-managed durable
+	// workspace shared by every collaborator on one issue.
+	SharedIssue bool
 }
 
 // UsesWorktree reports whether this assignment runs each task in its own git
@@ -130,14 +133,26 @@ func localDirectoryAssignmentForTask(task Task, daemonID string) (*localDirector
 	return findLocalDirectoryAssignment(task.ProjectResources, daemonID)
 }
 
-// localDirectoryAssignmentForTask resolves where a task should run. A project's
-// shared local_directory always wins (that is the collaboration workspace);
-// when a project does not configure one, an agent-bound task falls back to the
-// agent's own durable workspace instead of an empty disposable task directory.
+// localDirectoryAssignmentForTask resolves where a task should run.
+//
+// Resolution order:
+//  1. A project-level local_directory resource pinned to this daemon (the
+//     project's shared workspace). Squad leaders and quick-create runs skip
+//     this user-owned directory for the upstream MUL-11485 reasons.
+//  2. For an issue-bound task, the durable per-issue shared workspace under
+//     the daemon's workspaces root, so every agent collaborating on the issue
+//     sees the same files.
+//  3. For a personal (non-issue, non-doc) chat task, the agent's own durable
+//     workspace.
 func (d *Daemon) localDirectoryAssignmentForTask(task Task) (*localDirectoryAssignment, error) {
-	assignment, err := localDirectoryAssignmentForTask(task, d.cfg.DaemonID)
-	if err != nil || assignment != nil {
-		return assignment, err
+	if task.QuickCreatePrompt == "" && !task.IsLeaderTask {
+		assignment, err := findLocalDirectoryAssignment(task.ProjectResources, d.cfg.DaemonID)
+		if err != nil || assignment != nil {
+			return assignment, err
+		}
+	}
+	if task.IssueID != "" {
+		return sharedIssueAssignmentForTask(task, d.cfg.WorkspacesRoot, d.cfg.DaemonID)
 	}
 	return agentHomeAssignmentForTask(task, d.cfg.WorkspacesRoot, d.cfg.DaemonID)
 }

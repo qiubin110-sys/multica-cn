@@ -74,7 +74,7 @@ func perTurnContextBlocks(task Task, opts promptOpts) string {
 	}
 	var b strings.Builder
 	b.WriteString(buildSharedLocalDirectoryBlock(opts.sharedLocalDirectory))
-	b.WriteString(buildWorkspaceRoleBlock(opts.agentHomeWorkspace, opts.projectLocalDirectory))
+	b.WriteString(buildWorkspaceRoleBlock(opts.agentHomeWorkspace, opts.projectLocalDirectory, opts.sharedIssueWorkspace))
 	b.WriteString(buildWorktreeReplayConflictBlock(opts.worktreeReplayConflicts))
 	b.WriteString(buildWorktreeBranchBlock(opts.worktreeBranch, opts.worktreeBase, opts.worktreeCommitsAllLeftovers))
 	if task.PriorSessionResumeUnavailable {
@@ -247,6 +247,7 @@ type promptOpts struct {
 	sharedLocalDirectory        bool
 	agentHomeWorkspace          bool
 	projectLocalDirectory       bool
+	sharedIssueWorkspace        bool
 	skillDirectories            map[string]string
 	omitChatMessage             bool
 	chatSkillRefs               []SlashSkillRef
@@ -295,6 +296,12 @@ func WithAgentHomeWorkspace() PromptOption {
 // to the shared project rather than its personal workspace.
 func WithProjectLocalDirectory() PromptOption {
 	return func(o *promptOpts) { o.projectLocalDirectory = true }
+}
+
+// WithSharedIssueWorkspace marks a turn running in the durable collaboration
+// workspace shared by every agent working on the same issue.
+func WithSharedIssueWorkspace() PromptOption {
+	return func(o *promptOpts) { o.sharedIssueWorkspace = true }
 }
 
 // WithWorktreeReplayConflicts names the files whose merge this turn has to
@@ -423,11 +430,14 @@ func buildSharedLocalDirectoryBlock(shared bool) string {
 // daemon selected. It separates the agent's durable home from a collaborative
 // project directory without touching skill injection: the same agent-scoped
 // skills are installed in every workdir.
-func buildWorkspaceRoleBlock(agentHome, projectDirectory bool) string {
+func buildWorkspaceRoleBlock(agentHome, projectDirectory, sharedIssue bool) string {
 	switch {
 	case agentHome:
 		return "## Agent workspace\n\n" +
 			"Your working directory is your persistent agent workspace. It belongs to you and survives across tasks: use it for long-lived notes, scripts, checkouts, and deliverables. Your installed skills remain available here and when a project switches you to a shared workspace. Do the work with your file, shell, browser, Skill, and MCP tools instead of only replying in text.\n\n"
+	case sharedIssue:
+		return "## Shared collaboration workspace\n\n" +
+			"This run's working directory is the shared workspace for this issue. Every agent and person collaborating on the issue uses this same directory: read existing files before writing, coordinate through the issue, avoid overwriting unrelated work, and keep your own long-lived notes or personal files in your agent workspace. Your installed skills remain available here. Do the work with your file, shell, browser, Skill, and MCP tools instead of only replying in text.\n\n"
 	case projectDirectory:
 		return "## Project shared workspace\n\n" +
 			"This run's working directory is the project's shared workspace. Other agents and people may work here too: coordinate through the issue, avoid overwriting unrelated files, and keep your own long-lived notes or personal files in your agent workspace. Your installed skills remain available in this directory. Do the work with your file, shell, browser, Skill, and MCP tools instead of only replying in text.\n\n"
