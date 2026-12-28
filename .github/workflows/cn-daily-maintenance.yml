@@ -214,6 +214,50 @@ jobs:
                     .join('\n') + (comments.length > limit ? `\n- 其余 ${comments.length - limit} 条请在通知中查看` : '');
 
             const now = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+
+            const upstreamOwner = 'multica-ai';
+            const upstreamRepo = 'multica';
+            let upstreamSubmissions = '- 暂无（或本轮读取失败，请查看工作流日志）';
+            try {
+              const search = await github.rest.search.issuesAndPullRequests({
+                q: `repo:${upstreamOwner}/${upstreamRepo} author:${owner}`,
+                sort: 'updated',
+                order: 'desc',
+                per_page: 50,
+              });
+              const items = search.data.items || [];
+              if (items.length > 0) {
+                const rows = [];
+                for (const item of items) {
+                  let latestOther = null;
+                  let latestOurs = null;
+                  try {
+                    const comments = await github.paginate(github.rest.issues.listComments, {
+                      owner: upstreamOwner,
+                      repo: upstreamRepo,
+                      issue_number: item.number,
+                      per_page: 100,
+                    });
+                    for (const comment of comments) {
+                      if (comment.user && comment.user.login === owner) latestOurs = comment;
+                      else latestOther = comment;
+                    }
+                  } catch (error) {
+                    core.warning(`Unable to read comments for upstream #${item.number}: ${error.message}`);
+                  }
+                  const kind = item.pull_request ? 'PR' : 'Issue';
+                  const excerpt = latestOther
+                    ? `${latestOther.user ? latestOther.user.login : 'unknown'}（${latestOther.created_at.slice(0, 10)}）：${(latestOther.body || '').replace(/\s+/g, ' ').trim().slice(0, 140)} — ${latestOther.html_url}`
+                    : '暂无他人回复';
+                  const ours = latestOurs ? `已回复（${latestOurs.created_at.slice(0, 10)}）` : '尚未回复';
+                  rows.push(`- [#${item.number} ${item.title}](${item.html_url}) — ${kind} ${item.state} — ${ours} — 最新他人回复：${excerpt}`);
+                }
+                upstreamSubmissions = rows.join('\n');
+              }
+            } catch (error) {
+              core.warning(`Unable to track upstream contributions: ${error.message}`);
+            }
+
             const body = [
               '# Multica CN 每日反馈归集',
               '',
@@ -230,6 +274,11 @@ jobs:
               '',
               '## 当前开放的 Issue',
               listIssues(openIssues, 30),
+              '',
+              '## 上游贡献 Issue / PR 进展（multica-ai/multica）',
+              upstreamSubmissions,
+              '',
+              '> 该板块仅自动归集，不自动向上游回复或重提 PR；由每日维护任务判断是否需要补充信息。',
               '',
               '> 本 Issue 由 `CN Daily Maintenance` 自动更新，仅做归集，不自动修改代码。',
             ].join('\n');
