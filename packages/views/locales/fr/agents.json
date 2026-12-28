@@ -121,7 +121,14 @@
     "archive_dialog_cancel": "Annuler",
     "archive_dialog_confirm": "Archiver",
     "set_access_applies_to_one": "S'applique à {{count}} agent.",
-    "set_access_applies_to_other": "S'applique à {{count}} agents."
+    "set_access_applies_to_other": "S'applique à {{count}} agents.",
+"delete": "Supprimer",
+"delete_dialog_title": "Supprimer définitivement « {{name}} » ?",
+"delete_dialog_description": "Cette action est irréversible. Toutes les tâches, discussions, associations de compétences, autorisations, historiques d'utilisation et commentaires liés à cet agent seront définitivement supprimés.",
+"delete_dialog_cancel": "Annuler",
+"delete_dialog_confirm": "Supprimer définitivement",
+"delete_failed_toast": "Échec de la suppression de l'agent",
+"agent_deleted_toast": "Agent supprimé définitivement"
   },
   "detail": {
     "back_to_agents_full": "Retour aux agents",

@@ -112,7 +112,14 @@
     "archive_dialog_mika_note": "恢復 Mika 之前，不會再出現「和 Mika 開始」的提示。",
     "archive_dialog_cancel": "取消",
     "archive_dialog_confirm": "歸檔",
-    "set_access_applies_to_other": "將應用於 {{count}} 個 AI 代理。"
+    "set_access_applies_to_other": "將應用於 {{count}} 個 AI 代理。",
+"delete": "刪除",
+"delete_dialog_title": "永久刪除「{{name}}」？",
+"delete_dialog_description": "此操作無法復原。此智慧體的所有任務、工作階段、技能綁定、授權、用量紀錄與相關留言都會一併永久刪除。",
+"delete_dialog_cancel": "取消",
+"delete_dialog_confirm": "永久刪除",
+"delete_failed_toast": "刪除智慧體失敗",
+"agent_deleted_toast": "智慧體已永久刪除"
   },
   "detail": {
     "back_to_agents_full": "返回 AI 代理列表",

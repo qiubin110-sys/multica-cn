@@ -112,7 +112,14 @@
     "archive_dialog_mika_note": "Mika を復元するまで「Mika と始める」は表示されなくなります。",
     "archive_dialog_cancel": "キャンセル",
     "archive_dialog_confirm": "アーカイブ",
-    "set_access_applies_to_other": "{{count}} 件の agent に適用します。"
+    "set_access_applies_to_other": "{{count}} 件の agent に適用します。",
+"delete": "削除",
+"delete_dialog_title": "「{{name}}」を完全に削除しますか？",
+"delete_dialog_description": "この操作は取り消せません。このエージェントのタスク、チャット、スキル関連付け、アクセス権、使用量記録、関連コメントはすべて完全に削除されます。",
+"delete_dialog_cancel": "キャンセル",
+"delete_dialog_confirm": "完全に削除",
+"delete_failed_toast": "エージェントの削除に失敗しました",
+"agent_deleted_toast": "エージェントを完全に削除しました"
   },
   "detail": {
     "back_to_agents_full": "エージェントに戻る",

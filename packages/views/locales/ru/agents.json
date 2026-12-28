@@ -139,7 +139,14 @@
     "set_access_applies_to_one": "Применяется к {{count}} агенту.",
     "set_access_applies_to_few": "Применяется к агентам: {{count}}.",
     "set_access_applies_to_many": "Применяется к агентам: {{count}}.",
-    "set_access_applies_to_other": "Применяется к агентам: {{count}}."
+    "set_access_applies_to_other": "Применяется к агентам: {{count}}.",
+"delete": "Удалить",
+"delete_dialog_title": "Удалить «{{name}}» навсегда?",
+"delete_dialog_description": "Это действие нельзя отменить. Все задачи, чаты, привязки навыков, разрешения, записи об использовании и связанные комментарии этого агента будут безвозвратно удалены.",
+"delete_dialog_cancel": "Отмена",
+"delete_dialog_confirm": "Удалить навсегда",
+"delete_failed_toast": "Не удалось удалить агента",
+"agent_deleted_toast": "Агент полностью удалён"
   },
   "detail": {
     "back_to_agents_full": "Назад к агентам",

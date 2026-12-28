@@ -121,7 +121,14 @@
     "archive_dialog_cancel": "Cancel",
     "archive_dialog_confirm": "Archive",
     "set_access_applies_to_one": "Applies to {{count}} agent.",
-    "set_access_applies_to_other": "Applies to {{count}} agents."
+    "set_access_applies_to_other": "Applies to {{count}} agents.",
+"delete": "Delete",
+"delete_dialog_title": "Permanently delete \"{{name}}\"?",
+"delete_dialog_description": "This action cannot be undone. All of this agent's tasks, chats, skill bindings, access grants, usage records, and related comments will be permanently deleted.",
+"delete_dialog_cancel": "Cancel",
+"delete_dialog_confirm": "Permanently delete",
+"delete_failed_toast": "Failed to delete agent",
+"agent_deleted_toast": "Agent permanently deleted"
   },
   "detail": {
     "back_to_agents_full": "Back to agents",

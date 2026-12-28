@@ -121,7 +121,14 @@
     "archive_dialog_cancel": "Cancelar",
     "archive_dialog_confirm": "Archivar",
     "set_access_applies_to_one": "Se aplica a {{count}} agente.",
-    "set_access_applies_to_other": "Se aplica a {{count}} agentes."
+    "set_access_applies_to_other": "Se aplica a {{count}} agentes.",
+"delete": "Eliminar",
+"delete_dialog_title": "¿Eliminar permanentemente \"{{name}}\"?",
+"delete_dialog_description": "Esta acción no se puede deshacer. Se eliminarán permanentemente todas las tareas, chats, asociaciones de habilidades, permisos, registros de uso y comentarios relacionados de este agente.",
+"delete_dialog_cancel": "Cancelar",
+"delete_dialog_confirm": "Eliminar permanentemente",
+"delete_failed_toast": "No se pudo eliminar el agente",
+"agent_deleted_toast": "Agente eliminado permanentemente"
   },
   "detail": {
     "back_to_agents_full": "Volver a agentes",

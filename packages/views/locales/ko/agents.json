@@ -112,7 +112,14 @@
     "archive_dialog_mika_note": " Mika를 복원하기 전까지 'Mika와 시작' 안내가 다시 표시되지 않습니다.",
     "archive_dialog_cancel": "취소",
     "archive_dialog_confirm": "보관",
-    "set_access_applies_to_other": "{{count}}개 agent에 적용됩니다."
+    "set_access_applies_to_other": "{{count}}개 agent에 적용됩니다.",
+"delete": "삭제",
+"delete_dialog_title": "\"{{name}}\"를 영구 삭제할까요?",
+"delete_dialog_description": "이 작업은 되돌릴 수 없습니다. 이 에이전트의 모든 작업, 채팅, 스킬 연결, 권한, 사용량 기록 및 관련 댓글이 함께 영구 삭제됩니다.",
+"delete_dialog_cancel": "취소",
+"delete_dialog_confirm": "영구 삭제",
+"delete_failed_toast": "에이전트 삭제 실패",
+"agent_deleted_toast": "에이전트가 영구 삭제되었습니다"
   },
   "detail": {
     "back_to_agents_full": "에이전트로 돌아가기",

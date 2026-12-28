@@ -121,7 +121,14 @@
     "archive_dialog_cancel": "Cancelar",
     "archive_dialog_confirm": "Arquivar",
     "set_access_applies_to_one": "Aplica-se a {{count}} agente.",
-    "set_access_applies_to_other": "Aplica-se a {{count}} agentes."
+    "set_access_applies_to_other": "Aplica-se a {{count}} agentes.",
+"delete": "Excluir",
+"delete_dialog_title": "Excluir permanentemente \"{{name}}\"?",
+"delete_dialog_description": "Esta ação não pode ser desfeita. Todas as tarefas, conversas, vínculos de habilidades, permissões, registros de uso e comentários relacionados deste agente serão excluídos permanentemente.",
+"delete_dialog_cancel": "Cancelar",
+"delete_dialog_confirm": "Excluir permanentemente",
+"delete_failed_toast": "Falha ao excluir o agente",
+"agent_deleted_toast": "Agente excluído permanentemente"
   },
   "detail": {
     "back_to_agents_full": "Voltar para agentes",

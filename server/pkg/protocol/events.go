@@ -27,6 +27,7 @@ const (
 	EventAgentCreated  = "agent:created"
 	EventAgentArchived = "agent:archived"
 	EventAgentRestored = "agent:restored"
+	EventAgentDeleted  = "agent:deleted"
 
 	// Task events (server <-> daemon).
 	// Events describe task lifecycle or recorded usage changes. Front-end

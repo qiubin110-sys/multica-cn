@@ -250,6 +250,10 @@ export interface AgentRestoredPayload {
   agent: Agent;
 }
 
+export interface AgentDeletedPayload {
+  agent_id: string;
+}
+
 export interface InboxNewPayload {
   item: InboxItem;
 }
@@ -782,6 +786,7 @@ export interface WSEventPayloadMap {
   "agent:created": AgentCreatedPayload;
   "agent:archived": AgentArchivedPayload;
   "agent:restored": AgentRestoredPayload;
+  "agent:deleted": AgentDeletedPayload;
   "task:queued": TaskQueuedPayload;
   "task:coalesced": TaskCoalescedPayload;
   "task:dispatch": TaskDispatchPayload;
