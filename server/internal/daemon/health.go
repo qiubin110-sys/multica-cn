@@ -91,6 +91,12 @@ type HealthResponse struct {
 	// render as an absent runtime, which is what made GH #6077 unactionable for
 	// the reporter (MUL-5439).
 	SkippedAgents map[string]string `json:"skipped_agents,omitempty"`
+	// AccountProbeFailures isolates the fork's account-availability layer from
+	// official version/profile probe failures. It maps a provider to the exact
+	// reason its last account probe failed (not logged in, model catalog
+	// unusable, or probe command failed), so clients can point at the account
+	// problem instead of a generic offline/version error.
+	AccountProbeFailures map[string]string `json:"account_probe_failures,omitempty"`
 	// ReloadPendingReason explains why the daemon has confirmed a multica
 	// version change on disk but hasn't restarted into it yet — it was busy at
 	// the last barrier check and will retry when idle. Omitted when empty, so
@@ -676,6 +682,7 @@ func (d *Daemon) healthHandler(startedAt time.Time) http.HandlerFunc {
 			ResourceWaitTaskCount: d.resourceWaitTasks.Load(),
 			Agents:                agents,
 			SkippedAgents:         d.skippedAgentsSnapshot(),
+			AccountProbeFailures:  d.accountProbeFailuresSnapshot(),
 
 			CommandFallbacks:    d.fallbackCount(),
 			ReloadPendingReason: d.reloadPending(),

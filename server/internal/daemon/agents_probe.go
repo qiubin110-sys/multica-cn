@@ -34,6 +34,22 @@ import (
 // — still without a restart, which is the part that was previously impossible.
 var shellResolveTTL = 30 * time.Minute
 
+// agentAccountRefreshInterval is the cadence of our fork's account-availability
+// probe layer. Official Multica version/profile probes stay at 10 minutes;
+// these account checks spawn extra CLI commands (and some network calls), so a
+// confirmed signed-in verdict is cached for an hour and reused by the version
+// refresh rounds in between. Overridable for tests.
+var agentAccountRefreshInterval = time.Hour
+
+// accountProbeCacheEntry caches only a confirmed signed-in verdict for one
+// provider executable path. Failures are intentionally not cached: a user who
+// signs in through the platform must be picked up by the next probe round.
+type accountProbeCacheEntry struct {
+	path      string
+	detail    string
+	checkedAt time.Time
+}
+
 var (
 	shellResolveMu    sync.Mutex
 	shellResolveCache map[string]string
@@ -741,7 +757,7 @@ var errAccountProbeTimeout = errors.New("account probe timed out")
 // probeProviderAccount runs the availability probe for one provider.
 // Providers without an entry are treated as OK (their status stays governed by
 // the version probe + VPN gate alone).
-func probeProviderAccount(ctx context.Context, provider, executablePath string) accountProbeResult {
+var probeProviderAccount = func(ctx context.Context, provider, executablePath string) accountProbeResult {
 	switch provider {
 	case "codex":
 		return probeCodexAccount(ctx, executablePath)
@@ -758,6 +774,42 @@ func probeProviderAccount(ctx context.Context, provider, executablePath string) 
 	default:
 		return accountProbeResult{verdict: accountProbeOK}
 	}
+}
+
+// cachedProviderAccount returns a cached signed-in verdict while it is fresh,
+// otherwise runs the real account probe. Only accountProbeOK is cached; a
+// not-logged-in or transient failure is rechecked on the next round so login
+// recovery is not delayed by the slower account cadence.
+func (d *Daemon) cachedProviderAccount(ctx context.Context, provider, executablePath string) accountProbeResult {
+	d.accountProbeMu.Lock()
+	if d.accountProbes != nil {
+		if entry, ok := d.accountProbes[provider]; ok &&
+			entry.path == executablePath &&
+			time.Since(entry.checkedAt) < agentAccountRefreshInterval {
+			d.accountProbeMu.Unlock()
+			return accountProbeResult{verdict: accountProbeOK, detail: entry.detail}
+		}
+	}
+	d.accountProbeMu.Unlock()
+
+	result := probeProviderAccount(ctx, provider, executablePath)
+	d.accountProbeMu.Lock()
+	switch result.verdict {
+	case accountProbeOK:
+		if d.accountProbes == nil {
+			d.accountProbes = make(map[string]accountProbeCacheEntry)
+		}
+		d.accountProbes[provider] = accountProbeCacheEntry{
+			path:      executablePath,
+			detail:    result.detail,
+			checkedAt: time.Now(),
+		}
+	case accountProbeNotLoggedIn:
+		// Drop any stale signed-in entry so the UI cannot keep relying on it.
+		delete(d.accountProbes, provider)
+	}
+	d.accountProbeMu.Unlock()
+	return result
 }
 
 // runAccountProbeCommand launches the CLI with a bounded timeout and returns

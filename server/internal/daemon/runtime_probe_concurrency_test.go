@@ -19,10 +19,15 @@ import (
 func TestDetectBuiltinRuntimes_ProbesRunConcurrently(t *testing.T) {
 	origDetect := detectAgentVersion
 	origCheck := checkAgentMinVersion
+	origAccount := probeProviderAccount
 	t.Cleanup(func() {
 		detectAgentVersion = origDetect
 		checkAgentMinVersion = origCheck
+		probeProviderAccount = origAccount
 	})
+	probeProviderAccount = func(context.Context, string, string) accountProbeResult {
+		return accountProbeResult{verdict: accountProbeOK}
+	}
 
 	const probeBlock = 500 * time.Millisecond
 	var inFlight, maxInFlight int32
@@ -90,10 +95,15 @@ func TestDetectBuiltinRuntimes_SkipsFailedProbes(t *testing.T) {
 	stubProbeRetry(t, time.Millisecond, time.Second)
 	origDetect := detectAgentVersion
 	origCheck := checkAgentMinVersion
+	origAccount := probeProviderAccount
 	t.Cleanup(func() {
 		detectAgentVersion = origDetect
 		checkAgentMinVersion = origCheck
+		probeProviderAccount = origAccount
 	})
+	probeProviderAccount = func(context.Context, string, string) accountProbeResult {
+		return accountProbeResult{verdict: accountProbeOK}
+	}
 
 	detectAgentVersion = func(_ context.Context, runtimeCmd agent.Command) (string, error) {
 		path := runtimeCmd.Path

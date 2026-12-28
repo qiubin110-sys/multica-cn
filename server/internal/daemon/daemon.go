@@ -721,6 +721,20 @@ type Daemon struct {
 	skippedAgentsMu sync.RWMutex
 	skippedAgents   map[string]string // provider -> human-readable reason
 
+	// accountProbeMu guards the local 1h account-probe cache. Only a
+	// confirmed signed-in verdict is cached: a not-logged-in or transient
+	// failure must be retried on the next probe round so signing in through the
+	// platform takes effect promptly.
+	accountProbeMu sync.Mutex
+	accountProbes  map[string]accountProbeCacheEntry
+
+	// accountProbeFailures is our fork's separate diagnostic layer: the last
+	// account-probe failure per provider, with the exact reason and repair
+	// command. Keeping it out of skippedAgents makes account failures visible
+	// on /health without changing the official version/profile probe reporting.
+	accountProbeFailuresMu sync.RWMutex
+	accountProbeFailures   map[string]string
+
 	// demotedProviders remembers the built-in providers whose version was
 	// CONFIRMED below the minimum supported one and whose runtimes
 	// demoteBelowMinimumRuntimes has already taken offline.
@@ -1057,6 +1071,7 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 		rateLimitProbeKick:          make(chan struct{}, 1),
 		agentVersions:               make(map[string]string),
 		skippedAgents:               make(map[string]string),
+		accountProbeFailures:        make(map[string]string),
 		resolvedPaths:               make(map[string]healedAgent),
 		wsHBLastAck:                 make(map[string]time.Time),
 		activeEnvRoots:              make(map[string]int),
@@ -3028,6 +3043,9 @@ type builtinProbeResult struct {
 	reason        string
 	verdict       builtinProbeVerdict
 	offlineDetail string
+	// accountFailure is set only by our fork's account availability layer.
+	// Keeping it separate lets /health report the account reason on its own.
+	accountFailure string
 }
 
 // probeBuiltinRuntime resolves and version-detects one built-in provider,
@@ -3059,6 +3077,10 @@ func (d *Daemon) probeBuiltinRuntime(ctx context.Context, name string, entry Age
 		// detection failed" for a dsh that answered --version perfectly well,
 		// which sends a reader looking for the wrong problem.
 		transientReason string
+		// accountFailure is non-empty only when this attempt failed inside our
+		// fork's account availability layer. /health publishes it separately
+		// from version/profile failures.
+		accountFailure string
 	)
 probeLoop:
 	for attempts < runtimeVersionProbeAttempts {
@@ -3082,6 +3104,7 @@ probeLoop:
 		// tail — reporting "the probe returned no usable answer" for a probe
 		// that answered fine.
 		transientReason = ""
+		accountFailure = ""
 		// The attempt is timed from here, not from the detect call below:
 		// resolveAgentEntry runs a version probe of its own on the re-resolved
 		// candidate, and that probe can burn the whole timeout by itself. Timing
@@ -3268,7 +3291,7 @@ probeLoop:
 		// online and fail every task. Overseas providers only reach this line
 		// after vpnGate opened; domestic ones go straight here.
 		if name != "dsh" {
-			account := probeProviderAccount(ctx, name, resolved.Path)
+			account := d.cachedProviderAccount(ctx, name, resolved.Path)
 			switch account.verdict {
 			case accountProbeOK:
 			case accountProbeNotLoggedIn:
@@ -3287,7 +3310,7 @@ probeLoop:
 				reason := providerNotLoggedInReason(name, account.detail)
 				d.logger.Warn("skip registering runtime: CLI has no usable signed-in account",
 					"name", name, "path", resolved.Path, "error", reason)
-				return builtinProbeResult{version: version, reason: reason, verdict: builtinProbeNotLoggedIn}
+				return builtinProbeResult{version: version, reason: reason, verdict: builtinProbeNotLoggedIn, accountFailure: reason}
 			default:
 				// Transient: the account probe gave no usable answer, which
 				// says nothing about the account. Same retry-then-report path
@@ -3296,6 +3319,7 @@ probeLoop:
 				if account.detail != "" {
 					transientReason += ": " + account.detail
 				}
+				accountFailure = transientReason
 				lastErr = errors.New(transientReason)
 				if time.Since(startedAt) >= runtimeVersionProbeRetryWindow {
 					break probeLoop
@@ -3341,7 +3365,11 @@ probeLoop:
 	if transientReason != "" {
 		reason = transientReason
 	}
-	return builtinProbeResult{version: "", reason: reason, verdict: builtinProbeUnavailable}
+	if accountFailure != "" {
+		d.logger.Warn("skip registering runtime: CLI account probe failed",
+			"name", name, "attempts", attempts, "error", accountFailure)
+	}
+	return builtinProbeResult{version: "", reason: reason, verdict: builtinProbeUnavailable, accountFailure: accountFailure}
 }
 
 // probeMuseAppReceptionist is the museapp equivalent of CLI version detection.
@@ -3406,12 +3434,13 @@ func (d *Daemon) detectBuiltinRuntimesWithFilter(ctx context.Context, activeOnly
 	// claim clearProviderDemotions needs and cannot make from timing alone.
 	sampledAfter := d.demotionSeqSnapshot()
 	var (
-		mu          sync.Mutex
-		results     []detected
-		skipped     = map[string]string{}
-		demotable   = map[string]runtimeVerdict{}
-		unavailable = map[string]string{}
-		g           errgroup.Group
+		mu              sync.Mutex
+		results         []detected
+		skipped         = map[string]string{}
+		accountFailures = map[string]string{}
+		demotable       = map[string]runtimeVerdict{}
+		unavailable     = map[string]string{}
+		g               errgroup.Group
 	)
 	g.SetLimit(runtimeVersionProbeConcurrency)
 	activeProviders := map[string]struct{}(nil)
@@ -3428,6 +3457,11 @@ func (d *Daemon) detectBuiltinRuntimesWithFilter(ctx context.Context, activeOnly
 		g.Go(func() error {
 			probe := d.probeBuiltinRuntime(ctx, name, entry)
 			version, reason, verdict := probe.version, probe.reason, probe.verdict
+			if probe.accountFailure != "" {
+				mu.Lock()
+				accountFailures[name] = probe.accountFailure
+				mu.Unlock()
+			}
 			if verdict != builtinProbeOK {
 				demote := demotableBuiltinProbeVerdict(verdict) &&
 					(!builtinProbeNeedsConfirmation(verdict) ||
@@ -3457,6 +3491,7 @@ func (d *Daemon) detectBuiltinRuntimesWithFilter(ctx context.Context, activeOnly
 	// diagnostic honest: a provider that registered successfully this round must
 	// not stay listed as skipped.
 	d.setSkippedAgents(skipped)
+	d.setAccountProbeFailures(accountFailures)
 
 	// Source iteration (a map) and parallel completion order are both
 	// nondeterministic; sort by provider so the registration payload is stable

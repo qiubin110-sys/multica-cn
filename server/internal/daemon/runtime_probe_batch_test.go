@@ -315,10 +315,15 @@ func newBatchFixture(t *testing.T) *batchFixture {
 	stubProbeRetry(t, time.Millisecond, runtimeVersionProbeRetryWindow)
 	origDetect := detectAgentVersion
 	origCheck := checkAgentMinVersion
+	origAccount := probeProviderAccount
 	t.Cleanup(func() {
 		detectAgentVersion = origDetect
 		checkAgentMinVersion = origCheck
+		probeProviderAccount = origAccount
 	})
+	probeProviderAccount = func(context.Context, string, string) accountProbeResult {
+		return accountProbeResult{verdict: accountProbeOK}
+	}
 	detectAgentVersion = func(_ context.Context, runtimeCmd agent.Command) (string, error) {
 		path := runtimeCmd.Path
 		fx.mu.Lock()

@@ -12,10 +12,7 @@ import (
 // CLIs are installed. A round is a handful of exec.LookPath calls — the
 // login-shell fallback is separately rate-limited by the much longer
 // shellResolveTTL. Overridable for tests.
-//
-// 本机定制（2026-12-27）：上游为 2 分钟，这里放宽到 1 小时。CLI 安装/卸载频率
-// 很低，启动时仍会立即探测一次；新装 CLI 后若不想等，可重启 Multica 服务。
-var agentDiscoveryInterval = 1 * time.Hour
+var agentDiscoveryInterval = 2 * time.Minute
 
 // agentConvergeMaxBackoff caps the retry delay for a discovered provider that
 // keeps failing to register (permanently below the minimum supported version, a
@@ -24,13 +21,6 @@ var agentDiscoveryInterval = 1 * time.Hour
 // expensive half — version probes plus one register call per workspace — backs
 // off, so a stuck provider cannot turn into a busy loop. Overridable for tests.
 var agentConvergeMaxBackoff = 30 * time.Minute
-
-// agentMissingRetryInterval bounds how long a discovered CLI that has no
-// runtime yet can stay missing after its blocker (account login, VPN gate,
-// DSH profile) clears. The regular discovery tick stays at the cheap 1h
-// cadence; this ticker only probes the small set of still-missing providers
-// and invokes the full convergence round once one of them answers OK.
-var agentMissingRetryInterval = 2 * time.Minute
 
 // agentVersionRefreshInterval is how often a running daemon re-probes the
 // version of every agent CLI it already has registered, so an in-place upgrade
@@ -43,10 +33,10 @@ var agentMissingRetryInterval = 2 * time.Minute
 // wrappers have visible side effects when run — so it is the one worth
 // lengthening if background probing needs to get cheaper.
 //
-// 本机定制（2026-12-27）：上游为 10 分钟，这里放宽到 6 小时。CLI 版本发布周期
-// 很长，频繁跑 `--version`（尤其 DSH 要拉起 Electron）意义不大。代价是 CLI 原地
-// 升级后最多 6 小时才被版本复检发现；需要立刻生效时重启 Multica 服务即可。
-var agentVersionRefreshInterval = 6 * time.Hour
+// 本机 fork 在版本探活之后还附加了账号登录态/模型目录探活，那部分开销远高于
+// `--version`，因此单独按 agentAccountRefreshInterval（1 小时）缓存刷新；
+// 版本刷新本身保持上游默认的 10 分钟。
+var agentVersionRefreshInterval = 10 * time.Minute
 
 // agentDiscoveryLoop keeps the registered runtime set converged on the agent
 // CLIs actually installed on this machine, so a CLI installed while the daemon
@@ -71,8 +61,6 @@ func (d *Daemon) agentDiscoveryLoop(ctx context.Context) {
 	defer ticker.Stop()
 	versionTicker := time.NewTicker(agentVersionRefreshInterval)
 	defer versionTicker.Stop()
-	missingTicker := time.NewTicker(agentMissingRetryInterval)
-	defer missingTicker.Stop()
 
 	var (
 		backoff   time.Duration
@@ -87,8 +75,6 @@ func (d *Daemon) agentDiscoveryLoop(ctx context.Context) {
 			return
 		case <-versionTicker.C:
 			d.refreshAgentVersions(ctx)
-		case now := <-missingTicker.C:
-			d.retryMissingProviders(ctx, &backoff, &nextRetry, now)
 		case now := <-ticker.C:
 			// Forced by disagreement between two live states, not by a change
 			// since the last look: a profile removed between two observations,
@@ -277,38 +263,6 @@ func nextConvergeBackoff(current time.Duration) time.Duration {
 	return next
 }
 
-// retryMissingProviders is the bounded retry path for CLIs that were
-// discovered but could not be registered yet (for example a CLI whose account
-// session was temporarily unavailable at daemon startup, or a provider whose
-// agent was archived and then restored). It probes only the providers that are
-// still missing instead of re-running the whole version/account probe round,
-// then hands off to the regular full convergence once one answers OK so the
-// complete built-in runtime set is registered together.
-func (d *Daemon) retryMissingProviders(
-	ctx context.Context,
-	backoff *time.Duration,
-	nextRetry *time.Time,
-	now time.Time,
-) {
-	missing := d.providersMissingRuntimes()
-	if len(missing) == 0 {
-		return
-	}
-	available := d.agents()
-	for _, name := range missing {
-		entry, ok := available[name]
-		if !ok {
-			continue
-		}
-		probe := d.probeBuiltinRuntime(ctx, name, entry)
-		if probe.verdict != builtinProbeOK {
-			continue
-		}
-		d.convergeAgentRuntimes(ctx, backoff, nextRetry, now, true)
-		return
-	}
-}
-
 // agents returns the current built-in agent availability set.
 //
 // The returned map is shared and MUST NOT be mutated: refreshAgentAvailability
@@ -364,6 +318,27 @@ func (d *Daemon) skippedAgentsSnapshot() map[string]string {
 	}
 	out := make(map[string]string, len(d.skippedAgents))
 	for name, reason := range d.skippedAgents {
+		out[name] = reason
+	}
+	return out
+}
+
+func (d *Daemon) setAccountProbeFailures(failures map[string]string) {
+	d.accountProbeFailuresMu.Lock()
+	defer d.accountProbeFailuresMu.Unlock()
+	d.accountProbeFailures = failures
+}
+
+// accountProbeFailuresSnapshot copies our fork's account probe failure reasons
+// for the health handler. Omitted when no account probe failed in the round.
+func (d *Daemon) accountProbeFailuresSnapshot() map[string]string {
+	d.accountProbeFailuresMu.RLock()
+	defer d.accountProbeFailuresMu.RUnlock()
+	if len(d.accountProbeFailures) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(d.accountProbeFailures))
+	for name, reason := range d.accountProbeFailures {
 		out[name] = reason
 	}
 	return out
