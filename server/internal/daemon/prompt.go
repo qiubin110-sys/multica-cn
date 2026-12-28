@@ -74,6 +74,7 @@ func perTurnContextBlocks(task Task, opts promptOpts) string {
 	}
 	var b strings.Builder
 	b.WriteString(buildSharedLocalDirectoryBlock(opts.sharedLocalDirectory))
+	b.WriteString(buildWorkspaceRoleBlock(opts.agentHomeWorkspace, opts.projectLocalDirectory))
 	b.WriteString(buildWorktreeReplayConflictBlock(opts.worktreeReplayConflicts))
 	b.WriteString(buildWorktreeBranchBlock(opts.worktreeBranch, opts.worktreeBase, opts.worktreeCommitsAllLeftovers))
 	if task.PriorSessionResumeUnavailable {
@@ -244,6 +245,8 @@ type promptOpts struct {
 	requestDraft                string
 	inPlaceLocalDirectory       bool
 	sharedLocalDirectory        bool
+	agentHomeWorkspace          bool
+	projectLocalDirectory       bool
 	skillDirectories            map[string]string
 	omitChatMessage             bool
 	chatSkillRefs               []SlashSkillRef
@@ -277,6 +280,21 @@ func WithInPlaceLocalDirectory() PromptOption {
 // has to be told (issue #7344).
 func WithSharedLocalDirectory() PromptOption {
 	return func(o *promptOpts) { o.sharedLocalDirectory = true }
+}
+
+// WithAgentHomeWorkspace marks a turn running in the agent's own durable
+// workspace. Skills are still injected from the agent's configuration, so the
+// prompt states that this directory is the agent's home base rather than a
+// disposable task folder.
+func WithAgentHomeWorkspace() PromptOption {
+	return func(o *promptOpts) { o.agentHomeWorkspace = true }
+}
+
+// WithProjectLocalDirectory marks a turn running inside a project's shared
+// local_directory. The agent keeps its own skills, but the working files belong
+// to the shared project rather than its personal workspace.
+func WithProjectLocalDirectory() PromptOption {
+	return func(o *promptOpts) { o.projectLocalDirectory = true }
 }
 
 // WithWorktreeReplayConflicts names the files whose merge this turn has to
@@ -399,6 +417,23 @@ func buildSharedLocalDirectoryBlock(shared bool) string {
 	b.WriteString("Your working directory is the user's own checkout, and another task on this machine may be editing it while you run. This turn deliberately neither holds nor waits for the directory lock — that is what keeps a conversation from queueing behind a long build.\n\n")
 	b.WriteString("Read freely. Treat writing the way the user treats saving a file in their own editor: reasonable for a small change they just asked for, wrong for a broad refactor, a dependency install, or a build that rewrites many files. Work that size belongs in an issue task, which is serialised against the other writers. If you do write, say so in your reply — a sibling task may be looking at the same file.\n\n")
 	return b.String()
+}
+
+// buildWorkspaceRoleBlock tells the agent which kind of working directory the
+// daemon selected. It separates the agent's durable home from a collaborative
+// project directory without touching skill injection: the same agent-scoped
+// skills are installed in every workdir.
+func buildWorkspaceRoleBlock(agentHome, projectDirectory bool) string {
+	switch {
+	case agentHome:
+		return "## Agent workspace\n\n" +
+			"Your working directory is your persistent agent workspace. It belongs to you and survives across tasks: use it for long-lived notes, scripts, checkouts, and deliverables. Your installed skills remain available here and when a project switches you to a shared workspace. Do the work with your file, shell, browser, Skill, and MCP tools instead of only replying in text.\n\n"
+	case projectDirectory:
+		return "## Project shared workspace\n\n" +
+			"This run's working directory is the project's shared workspace. Other agents and people may work here too: coordinate through the issue, avoid overwriting unrelated files, and keep your own long-lived notes or personal files in your agent workspace. Your installed skills remain available in this directory. Do the work with your file, shell, browser, Skill, and MCP tools instead of only replying in text.\n\n"
+	default:
+		return ""
+	}
 }
 
 // maxConflictListBytes bounds the RENDERED file list, in bytes of the escaped

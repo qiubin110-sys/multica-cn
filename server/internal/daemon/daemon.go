@@ -5425,7 +5425,7 @@ func (d *Daemon) syncWorkspaces(ctx context.Context, reconcile bool, listWorkspa
 	)
 	probeBuiltins := func() []map[string]string {
 		if !builtinsProbed {
-var demotable map[string]runtimeVerdict
+			var demotable map[string]runtimeVerdict
 			builtins, demotable, unusable = d.detectBuiltinRuntimes(ctx)
 			unusable = preserveProvidersFromProbe(unusable, demotable)
 			builtinsProbed = true
@@ -7520,7 +7520,7 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 			// exempt env root, so the directory would accumulate one env
 			// root per task forever — the exact cost the exemption was
 			// meant to trade away for a user's own files.
-			if assignment, _ := localDirectoryAssignmentForTask(task, d.cfg.DaemonID); assignment != nil && !assignment.UsesWorktree() {
+			if assignment, _ := d.localDirectoryAssignmentForTask(task); assignment != nil && !assignment.AgentHome && !assignment.UsesWorktree() {
 				meta.LocalDirectory = true
 			}
 			if err := execenv.WriteGCMeta(result.EnvRoot, meta, taskLog); err != nil {
@@ -7692,10 +7692,10 @@ func withoutWorktreePreserved(err error) error {
 //  4. The blocking wait is cancelled (daemon shutdown, server-side cancel)
 //     — fail the task with the ctx error.
 func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Task, taskLog *slog.Logger, slot *taskSlotLease) (release func(), abort bool) {
-	if len(task.ProjectResources) == 0 || d.cfg.DaemonID == "" {
+	if d.cfg.DaemonID == "" {
 		return nil, false
 	}
-	assignment, err := localDirectoryAssignmentForTask(task, d.cfg.DaemonID)
+	assignment, err := d.localDirectoryAssignmentForTask(task)
 	if err != nil {
 		taskLog.Error("local_directory: resolve resource failed", "error", err)
 		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
@@ -10124,7 +10124,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// root without creating an empty task directory under resolvedRoot).
 	// handleTask already validated + locked the path for worker tasks; leader
 	// tasks intentionally skip the assignment.
-	localAssignment, _ := localDirectoryAssignmentForTask(task, d.cfg.DaemonID)
+	localAssignment, _ := d.localDirectoryAssignmentForTask(task)
 
 	// Claim the env root HERE, in the daemon parent, and hold it for the whole
 	// task run, for the same lifetime as the active guard above.
@@ -11124,6 +11124,11 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	}
 	if localAssignment != nil && !localAssignment.UsesWorktree() {
 		promptOptions = append(promptOptions, WithInPlaceLocalDirectory())
+		if localAssignment.AgentHome {
+			promptOptions = append(promptOptions, WithAgentHomeWorkspace())
+		} else {
+			promptOptions = append(promptOptions, WithProjectLocalDirectory())
+		}
 		if localDirectoryLockExempt(task) {
 			promptOptions = append(promptOptions, WithSharedLocalDirectory())
 		}

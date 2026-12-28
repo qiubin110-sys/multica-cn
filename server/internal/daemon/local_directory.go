@@ -47,6 +47,11 @@ type localDirectoryAssignment struct {
 	Ref      localDirectoryRef
 	AbsPath  string // user-provided path, cleaned but not symlink-resolved
 	RealPath string // canonical key for the path mutex
+	// AgentHome is true when this assignment is the daemon-managed persistent
+	// workspace of one agent rather than a project local_directory resource.
+	// Such a workspace is still in-place and takes the per-path lock, but its
+	// task env root is disposable and must remain eligible for GC.
+	AgentHome bool
 }
 
 // UsesWorktree reports whether this assignment runs each task in its own git
@@ -123,6 +128,18 @@ func localDirectoryAssignmentForTask(task Task, daemonID string) (*localDirector
 		return nil, nil
 	}
 	return findLocalDirectoryAssignment(task.ProjectResources, daemonID)
+}
+
+// localDirectoryAssignmentForTask resolves where a task should run. A project's
+// shared local_directory always wins (that is the collaboration workspace);
+// when a project does not configure one, an agent-bound task falls back to the
+// agent's own durable workspace instead of an empty disposable task directory.
+func (d *Daemon) localDirectoryAssignmentForTask(task Task) (*localDirectoryAssignment, error) {
+	assignment, err := localDirectoryAssignmentForTask(task, d.cfg.DaemonID)
+	if err != nil || assignment != nil {
+		return assignment, err
+	}
+	return agentHomeAssignmentForTask(task, d.cfg.WorkspacesRoot, d.cfg.DaemonID)
 }
 
 // localDirectoryLockExempt reports whether a task may run inside an in_place

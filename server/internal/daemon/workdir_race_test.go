@@ -96,7 +96,7 @@ func TestRunTask_StartTaskCalledAfterWorkdirOnDisk(t *testing.T) {
 	workspaceID := "ws-runtask"
 	taskID := "task-runtask-after-mkdir"
 	expectedEnvRoot := execenv.PredictRootDir(execenv.RootDirParams{WorkspacesRoot: workspacesRoot, WorkspaceID: workspaceID, TaskID: taskID})
-	expectedWorkDir := filepath.Join(expectedEnvRoot, "workdir")
+	expectedWorkDir := filepath.Join(workspacesRoot, agentWorkspacesDirName, workspaceID, "agent-runtask")
 
 	var (
 		startCalled   atomic.Bool
@@ -157,7 +157,7 @@ func TestRunTask_StartTaskCalledAfterWorkdirOnDisk(t *testing.T) {
 		t.Fatal("envRoot did not exist on disk when /start was called — Prepare must run before StartTask (issue #3999 race A)")
 	}
 	if !workdirOnDisk.Load() {
-		t.Fatal("envRoot/workdir did not exist on disk when /start was called — os.MkdirAll must complete before StartTask (issue #3999 race A)")
+		t.Fatal("resolved workdir did not exist on disk when /start was called — workdir setup must complete before StartTask (issue #3999 race A)")
 	}
 }
 
