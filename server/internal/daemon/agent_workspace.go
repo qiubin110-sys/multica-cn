@@ -49,13 +49,13 @@ type sharedIssueWorkspaceMarker struct {
 }
 
 // agentHomeAssignmentForTask returns the persistent home workspace for an
-// agent's personal chat work. Issue-bound work is collaborative and resolves
-// through sharedIssueAssignmentForTask instead; quick-create runs only file an
-// issue and use the regular disposable task directory. Skills remain
-// agent-scoped in execenv: they are injected into whichever workdir this
-// assignment selects.
+// agent working outside an issue collaboration (personal chat, autopilot, and
+// other solo runs). Issue-bound work is collaborative and resolves through
+// sharedIssueAssignmentForTask instead; quick-create runs only file an issue
+// and use the regular disposable task directory. Skills remain agent-scoped in
+// execenv: they are injected into whichever workdir this assignment selects.
 func agentHomeAssignmentForTask(task Task, workspacesRoot, daemonID string) (*localDirectoryAssignment, error) {
-	if task.AgentID == "" || workspacesRoot == "" || task.IssueID != "" || task.ChatSessionID == "" || task.IsLeaderTask || task.QuickCreatePrompt != "" {
+	if task.AgentID == "" || workspacesRoot == "" || task.IssueID != "" || task.IsLeaderTask || task.QuickCreatePrompt != "" {
 		return nil, nil
 	}
 	workspaceID := strings.TrimSpace(task.WorkspaceID)
