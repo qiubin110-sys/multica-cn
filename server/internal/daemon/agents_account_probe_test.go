@@ -104,3 +104,21 @@ func TestOutputMentionsAuthFailure(t *testing.T) {
 		t.Fatal("normal model list must not look like an auth failure")
 	}
 }
+
+func TestDoubaoProbeConflict(t *testing.T) {
+	for _, out := range []string{
+		"stderr: conflict: 登录会话正被其他 CLI 进程使用。请等待该进程退出，或在其终端按 Ctrl+C 后重试。",
+		"conflict: 登录会话正被其他CLI进程使用",
+		"error: exit status 7",
+	} {
+		if !doubaoProbeConflict(out, nil) {
+			t.Fatalf("%q should be recognized as a transient Doubao session conflict", out)
+		}
+	}
+	if doubaoProbeConflict("登录成功，账号已通过验证", nil) {
+		t.Fatal("normal signed-in output must not look like a conflict")
+	}
+	if doubaoProbeConflict("尚未完成身份验证。", nil) {
+		t.Fatal("a logged-out response must not be retried as a session conflict")
+	}
+}

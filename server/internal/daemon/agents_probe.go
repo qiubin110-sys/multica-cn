@@ -727,6 +727,8 @@ var (
 	grokAccountProbeTimeout        = 30 * time.Second
 	antigravityAccountProbeTimeout = 40 * time.Second
 	doubaoAccountProbeTimeout      = 20 * time.Second
+	doubaoConflictRetryDelay       = 2 * time.Second
+	doubaoConflictRetryAttempts    = 4
 	museAccountProbeTimeout        = 20 * time.Second
 )
 
@@ -942,6 +944,56 @@ func doubaoAuthOutputLoggedIn(output string) bool {
 	return false
 }
 
+// doubaoProbeConflict reports whether a Doubao CLI invocation failed because
+// its login session was momentarily held by another CLI process (for example,
+// when the 豆包工作 desktop client is starting or shutting down). Opening the
+// desktop app can briefly take the shared session lock; treating that single
+// failure as "not signed in" or "runtime missing" made Multica drop Doubao on
+// startup. Retry these transient conflicts before deciding the account state.
+func doubaoProbeConflict(output string, runErr error) bool {
+	text := output
+	if runErr != nil {
+		text += "\n" + runErr.Error()
+	}
+	lower := strings.ToLower(text)
+	for _, needle := range []string{
+		"登录会话正被其他 cli 进程使用",
+		"登录会话正被其他cli进程使用",
+		"登录会话正被其它 cli 进程使用",
+		"登录会话正被其它cli进程使用",
+		"conflict:",
+		"exit status 7",
+	} {
+		if strings.Contains(lower, strings.ToLower(needle)) {
+			return true
+		}
+	}
+	return false
+}
+
+func runDoubaoProbeCommand(parent context.Context, executablePath string, args ...string) (string, string, error, bool) {
+	var stdout, stderr string
+	var runErr error
+	var timedOut bool
+	for attempt := 1; attempt <= doubaoConflictRetryAttempts; attempt++ {
+		stdout, stderr, runErr, timedOut = runAccountProbeCommand(parent, executablePath, doubaoAccountProbeTimeout, args...)
+		if !doubaoProbeConflict(stdout+"\n"+stderr, runErr) || attempt == doubaoConflictRetryAttempts {
+			return stdout, stderr, runErr, timedOut
+		}
+		if parent.Err() != nil {
+			return stdout, stderr, runErr, timedOut
+		}
+		timer := time.NewTimer(doubaoConflictRetryDelay)
+		select {
+		case <-parent.Done():
+			timer.Stop()
+			return stdout, stderr, runErr, timedOut
+		case <-timer.C:
+		}
+	}
+	return stdout, stderr, runErr, timedOut
+}
+
 // probeDoubaoAccount checks 豆包工作 CLI account availability in two layers:
 //  1. `doubao auth status` must report a verified signed-in account (a
 //     logged-out CLI says so / asks to run `doubao login`).
@@ -950,8 +1002,11 @@ func probeDoubaoAccount(parent context.Context, executablePath string) accountPr
 	if parent.Err() != nil {
 		return accountProbeResult{verdict: accountProbeUnavailable, detail: "context canceled"}
 	}
-	stdout, stderr, runErr, timedOut := runAccountProbeCommand(parent, executablePath, doubaoAccountProbeTimeout, "auth", "status")
+	stdout, stderr, runErr, timedOut := runDoubaoProbeCommand(parent, executablePath, "auth", "status")
 	combined := stdout + "\n" + stderr
+	if doubaoProbeConflict(combined, runErr) {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: dshProbeDiagnostic(runErr, []byte(stdout), []byte(stderr))}
+	}
 	if outputMentionsAuthFailure(combined) {
 		return accountProbeResult{verdict: accountProbeNotLoggedIn, detail: firstOutputLine(stdout, stderr)}
 	}
@@ -965,8 +1020,11 @@ func probeDoubaoAccount(parent context.Context, executablePath string) accountPr
 		return accountProbeResult{verdict: accountProbeUnavailable, detail: dshProbeDiagnostic(runErr, []byte(stdout), []byte(stderr))}
 	}
 
-	modelOut, modelErr, modelRunErr, modelTimedOut := runAccountProbeCommand(parent, executablePath, doubaoAccountProbeTimeout, "model", "list", "--json")
+	modelOut, modelErr, modelRunErr, modelTimedOut := runDoubaoProbeCommand(parent, executablePath, "model", "list", "--json")
 	modelCombined := modelOut + "\n" + modelErr
+	if doubaoProbeConflict(modelCombined, modelRunErr) {
+		return accountProbeResult{verdict: accountProbeUnavailable, detail: dshProbeDiagnostic(modelRunErr, []byte(modelOut), []byte(modelErr))}
+	}
 	if outputMentionsAuthFailure(modelCombined) {
 		return accountProbeResult{verdict: accountProbeNotLoggedIn, detail: firstOutputLine(modelOut, modelErr)}
 	}
