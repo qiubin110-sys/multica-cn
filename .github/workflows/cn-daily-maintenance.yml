@@ -1,0 +1,257 @@
+name: CN Daily Maintenance
+
+on:
+  schedule:
+    # 每天 01:17 UTC = 09:17 Asia/Shanghai
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: cn-daily-maintenance
+  cancel-in-progress: false
+
+jobs:
+  daily:
+    name: Daily upstream watch and feedback digest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check upstream release
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const baseline = JSON.parse(fs.readFileSync('.github/upstream-sync.json', 'utf8'));
+            const upstreamOwner = 'multica-ai';
+            const upstreamRepo = 'multica';
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+
+            let latest = null;
+            try {
+              latest = (await github.rest.repos.getLatestRelease({ owner: upstreamOwner, repo: upstreamRepo })).data;
+            } catch (error) {
+              core.warning(`Unable to fetch upstream release: ${error.message}`);
+            }
+
+            let headSha = null;
+            let aheadBy = null;
+            try {
+              const ref = await github.rest.git.getRef({ owner: upstreamOwner, repo: upstreamRepo, ref: 'heads/main' });
+              headSha = ref.data.object.sha;
+              const compare = await github.rest.repos.compareCommits({
+                owner: upstreamOwner,
+                repo: upstreamRepo,
+                base: baseline.commit,
+                head: headSha,
+              });
+              aheadBy = compare.data.ahead_by;
+            } catch (error) {
+              core.warning(`Unable to compare upstream main: ${error.message}`);
+            }
+
+            const releaseChanged = Boolean(latest && latest.tag_name !== baseline.release_tag);
+            await core.summary
+              .addHeading('上游更新检测')
+              .addRaw([
+                `- 当前基线版本：\`${baseline.release_tag}\``,
+                `- 当前基线提交：\`${baseline.commit}\``,
+                `- 上游最新 Release：\`${latest ? latest.tag_name : 'unknown'}\``,
+                `- 上游 main：\`${headSha || 'unknown'}\`（领先基线 ${aheadBy === null ? 'unknown' : aheadBy} 个提交）`,
+                `- 检测到新 Release：${releaseChanged ? '是' : '否'}`,
+              ].join('\n'))
+              .write();
+
+            if (!releaseChanged) {
+              return;
+            }
+
+            const title = `[上游同步] 检测到上游新版本 ${latest.tag_name}`;
+            const { data: openIssues } = await github.rest.issues.listForRepo({
+              owner,
+              repo,
+              state: 'open',
+              labels: 'upstream-sync',
+              per_page: 100,
+            });
+            const existing = openIssues.find((issue) => !issue.pull_request && issue.title === title);
+            const body = [
+              '## 上游发布新版本',
+              '',
+              `- 上游版本：[\`${latest.tag_name}\`](${latest.html_url})`,
+              `- 发布时间：${latest.published_at}`,
+              `- 上游 main：\`${headSha || 'unknown'}\``,
+              `- 相对当前基线：${aheadBy === null ? 'unknown' : aheadBy} 个提交`,
+              `- 当前基线：\`${baseline.release_tag}\` / \`${baseline.commit}\``,
+              '',
+              '## 处理清单',
+              '- [ ] 将上游最新版本合并到 `upstream-sync` 并解决冲突',
+              '- [ ] 运行 CN CI 或本地构建/测试',
+              '- [ ] 合入 `multica-cn` 并更新 `.github/upstream-sync.json`',
+              '- [ ] 发布 CN 版本并写 release notes',
+              '',
+              `<!-- upstream-release:${latest.tag_name} -->`,
+            ].join('\n');
+
+            if (existing) {
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: existing.number,
+                body,
+              });
+              core.info(`Updated upstream alert issue #${existing.number}`);
+            } else {
+              const payload = {
+                owner,
+                repo,
+                title,
+                body,
+                labels: ['upstream-sync', 'maintenance'],
+              };
+              try {
+                await github.rest.issues.create({ ...payload, assignees: [owner] });
+              } catch (error) {
+                core.warning(`Create with assignee failed, retrying without assignee: ${error.message}`);
+                await github.rest.issues.create(payload);
+              }
+              core.info(`Created upstream alert issue: ${title}`);
+            }
+
+      - name: Collect recent feedback
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+            async function ensureLabel(name, color, description) {
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name });
+              } catch (error) {
+                if (error.status !== 404) throw error;
+                await github.rest.issues.createLabel({ owner, repo, name, color, description });
+              }
+            }
+            await ensureLabel('needs-triage', 'fbca04', '等待维护者分拣');
+            await ensureLabel('triage', '0e8a16', '每日反馈归集');
+            await ensureLabel('maintenance', 'bfd4f2', '分支维护任务');
+
+            const allOpen = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const openIssues = allOpen.filter((item) => !item.pull_request);
+            const untriaged = openIssues.filter((item) => !item.labels || item.labels.length === 0);
+            for (const issue of untriaged) {
+              try {
+                await github.rest.issues.addLabels({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  labels: ['needs-triage'],
+                });
+              } catch (error) {
+                core.warning(`Unable to label #${issue.number}: ${error.message}`);
+              }
+            }
+
+            const recentIssues = (
+              await github.paginate(github.rest.issues.listForRepo, {
+                owner,
+                repo,
+                state: 'all',
+                since,
+                per_page: 100,
+                sort: 'updated',
+                direction: 'desc',
+              })
+            ).filter((item) => !item.pull_request);
+
+            const recentComments = await github.paginate(github.rest.issues.listCommentsForRepo, {
+              owner,
+              repo,
+              since,
+              per_page: 100,
+              sort: 'created',
+              direction: 'desc',
+            });
+
+            const listIssues = (items, limit = 20) =>
+              items.length === 0
+                ? '- 暂无'
+                : items
+                    .slice(0, limit)
+                    .map((item) => {
+                      const labels = (item.labels || []).map((label) => `\`${label.name}\``).join(' ') || '无标签';
+                      return `- [#${item.number} ${item.title}](${item.html_url}) — ${item.state} ${labels}`;
+                    })
+                    .join('\n') + (items.length > limit ? `\n- 其余 ${items.length - limit} 条请在 Issues 列表查看` : '');
+
+            const listComments = (comments, limit = 20) =>
+              comments.length === 0
+                ? '- 暂无'
+                : comments
+                    .slice(0, limit)
+                    .map((comment) => {
+                      const issueNumber = (comment.issue_url || '').split('/').pop();
+                      const excerpt = (comment.body || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+                      return `- [#${issueNumber}](${comment.html_url}) ${comment.user ? comment.user.login : 'unknown'}：${excerpt}`;
+                    })
+                    .join('\n') + (comments.length > limit ? `\n- 其余 ${comments.length - limit} 条请在通知中查看` : '');
+
+            const now = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+            const body = [
+              '# Multica CN 每日反馈归集',
+              '',
+              `更新时间：${now}（Asia/Shanghai）`,
+              '',
+              '## 最近 24 小时新增/更新的 Issue',
+              listIssues(recentIssues),
+              '',
+              '## 最近 24 小时评论',
+              listComments(recentComments),
+              '',
+              '## 当前未分拣的 Issue',
+              untriaged.length === 0 ? '- 暂无（本轮已自动补 `needs-triage` 标签）' : listIssues(untriaged),
+              '',
+              '## 当前开放的 Issue',
+              listIssues(openIssues, 30),
+              '',
+              '> 本 Issue 由 `CN Daily Maintenance` 自动更新，仅做归集，不自动修改代码。',
+            ].join('\n');
+
+            const title = '[反馈归集] Multica CN 每日待处理';
+            const existing = allOpen.find((item) => !item.pull_request && item.title === title);
+            if (existing) {
+              await github.rest.issues.update({ owner, repo, issue_number: existing.number, body });
+              core.info(`Updated feedback digest issue #${existing.number}`);
+            } else {
+              const payload = {
+                owner,
+                repo,
+                title,
+                body,
+                labels: ['maintenance', 'triage'],
+              };
+              try {
+                const created = await github.rest.issues.create({ ...payload, assignees: [owner] });
+                core.info(`Created feedback digest issue #${created.data.number}`);
+              } catch (error) {
+                core.warning(`Create with assignee failed, retrying without assignee: ${error.message}`);
+                await github.rest.issues.create(payload);
+              }
+            }

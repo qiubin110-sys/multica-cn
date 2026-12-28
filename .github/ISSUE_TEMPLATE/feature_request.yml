@@ -1,66 +1,63 @@
-name: "Feature Request"
-description: Suggest a new feature or improvement.
+name: "功能建议"
+description: 建议一个新功能、本地化改进或使用体验优化。
 title: "[Feature]: "
-labels: ["enhancement"]
+labels: ["enhancement", "needs-triage"]
 body:
   - type: textarea
-    id: description
+    id: problem
     attributes:
-      label: Problem
-      description: What are you trying to do, what gets in the way, and who is affected?
-      placeholder: |
-        When I try to ..., I have to ... / cannot ..., which means ...
+      label: 想解决什么问题
+      description: 在什么场景下遇到了什么阻碍？谁受影响？
+      placeholder: "例如：我在国内网络环境下需要使用 WorkBuddy，但当前模型列表……"
     validations:
       required: true
 
   - type: textarea
     id: goal
     attributes:
-      label: Goal
-      description: What outcome would solve this problem?
+      label: 期望效果
+      description: 什么样的结果能解决你的问题？
     validations:
       required: true
 
   - type: textarea
-    id: solution
+    id: proposal
     attributes:
-      label: Proposal (optional)
-      description: If you have an idea, explain the high-level design and why it would help. Keep it understandable without much project background, with minimal implementation detail.
+      label: 实现建议（可选）
+      description: 如果你有想法，可以描述高层方案或交互方式，不需要写具体代码。
+    validations:
+      required: false
 
   - type: textarea
     id: alternatives
     attributes:
-      label: Alternatives (optional)
-      description: Other approaches or workarounds you considered, and why they do not meet the goal.
-
-  - type: textarea
-    id: screenshots
-    attributes:
-      label: Screenshots (optional)
-      description: Screenshots, mockups, or sketches that help explain the problem or idea.
+      label: 备选方案或临时绕过（可选）
+      description: 你试过哪些替代方案？为什么不能满足需求？
+    validations:
+      required: false
 
   - type: dropdown
     id: area
     attributes:
-      label: Area
-      description: >-
-        Which part of Multica is this about? Areas marked community-maintained are
-        looked after by volunteer maintainers — see
-        https://multica.ai/docs/community-maintained. Please do not @-mention a
-        maintainer directly; we route reports from here.
+      label: 相关区域
+      description: 这个建议主要涉及哪一部分？
       options:
-        - Web app
-        - Desktop app
-        - Mobile app (iOS)
-        - CLI
-        - Agents and runtimes
-        - Issues, projects and workspaces
-        - Chat integration — Feishu / Lark or Slack
-        - Chat integration — DingTalk (community-maintained)
-        - Chat integration — WeCom (community-maintained)
-        - Chat integration — Telegram (community-maintained)
-        - Chat integration — WeChat (community-maintained)
-        - Self-hosting and deployment
-        - Other / not sure
+        - 运行时接入（豆包工作 / WorkBuddy / DeepSeek / Grok 等）
+        - 用量与积分面板
+        - 智能体探活 / 归档 / 恢复
+        - 语音输入
+        - 本机 VPN 代理
+        - Web / 桌面界面
+        - 部署与本地使用体验
+        - 文档
+        - 其它 / 不确定
     validations:
       required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充信息（可选）
+      description: 截图、草图、相关链接或使用环境。
+    validations:
+      required: false

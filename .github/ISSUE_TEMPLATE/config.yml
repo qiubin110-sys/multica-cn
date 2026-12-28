@@ -1,5 +1,8 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
 contact_links:
-  - name: Report a security vulnerability
-    url: https://github.com/multica-ai/multica/security/advisories/new
-    about: Report vulnerabilities privately instead of opening a public issue.
+  - name: 私密报告安全漏洞 / Report a security vulnerability
+    url: https://github.com/qiubin110-sys/multica/security/advisories/new
+    about: 请通过 GitHub 私密漏洞报告提交安全问题，不要公开粘贴敏感信息。
+  - name: 查看 Multica CN 分支说明
+    url: https://github.com/qiubin110-sys/multica/blob/multica-cn/MULTICA_CN.md
+    about: 了解本分支的定位、改造范围、适用人群和许可证说明。

@@ -1,0 +1,107 @@
+# Multica CN 维护手册
+
+本文件给维护者和后续接手会话使用。目标是让 `multica-cn` 分支持续跟上游保持可控同步，同时稳定承接用户反馈。
+
+## 分支角色
+
+| 分支 | 用途 |
+| --- | --- |
+| `main` | 上游 `multica-ai/multica` 的干净镜像，不直接写 CN 代码 |
+| `upstream-sync` | 每周同步上游时的临时分支，用来解决冲突和验证 |
+| `multica-cn` | CN 集成分支，fork 默认展示分支 |
+| `feat/*` / `fix/*` | 日常功能、修复分支，通过 PR 合入 `multica-cn` |
+
+## 自动化维护
+
+仓库已配置 GitHub Actions：
+
+- **CN CI**（`.github/workflows/cn-ci.yml`）
+  - 触发：推送到 `multica-cn`、针对 `multica-cn` 的 PR、手动触发。
+  - 内容：Go 编译、CN 相关后端测试、前端 typecheck / 定向测试 / Web 构建。
+- **CN Daily Maintenance**（`.github/workflows/cn-daily-maintenance.yml`）
+  - 每天 09:17（Asia/Shanghai）运行。
+  - 检查上游新 Release；有新版时创建/更新 `upstream-sync` 提醒 Issue。
+  - 自动归集最近 24 小时的 Issue 和评论，更新 `[反馈归集] Multica CN 每日待处理`，并给无标签 Issue 补 `needs-triage`。
+- **CN Weekly Maintenance**（`.github/workflows/cn-weekly-maintenance.yml`）
+  - 每周一 09:37（Asia/Shanghai）运行。
+  - 创建 `[每周维护] 上游同步与反馈处理 (YYYY-MM-DD)` 任务 Issue，列出上游新提交和待处理反馈。
+
+自动化只负责检测、归集和建任务，**不会自动合并上游、自动改代码或自动发版**。
+
+## 每周同步上游
+
+1. 确认工作区干净，拉取最新引用：
+
+   ```powershell
+   git fetch origin main
+   git fetch fork multica-cn
+   ```
+
+2. 从 `multica-cn` 创建同步分支并合并上游：
+
+   ```powershell
+   git checkout multica-cn
+   git checkout -b upstream-sync
+   git merge --no-edit origin/main
+   ```
+
+3. 解决冲突，重点关注：
+   - `server/migrations/` 迁移编号
+   - `packages/core/api/*`
+   - `packages/views/locales/*`
+   - `server/cmd/server/router.go`
+   - `server/internal/daemon/*`
+   - 运行时 provider 与用量统计文件
+
+4. 本地验证（按改动范围至少执行）：
+
+   ```powershell
+   # 后端
+   cd server
+   go build ./cmd/server
+   go test -count=1 ./internal/vpnconfig
+   go test -count=1 ./pkg/agent -run 'Test(Doubao|ParseDoubao|FormatDoubao|Workbuddy|WorkBuddy|ParseWorkbuddy|NormalizeWorkBuddy|ProviderModelMetadata|.*RateLimit)'
+   go test -count=1 ./internal/daemon -run 'Test(VpnGate|StartupMayProceedWithoutRuntimes|DurationUntilNextLocalMidnight|ParseDshModelCatalogFrame|ProbeDshModelCatalog|ParseCodexLoginStatus|ParseGrokModelsOutput|ParseAntigravityModelsOutput|ParseMuseUsageOutput|OutputMentionsAuthFailure)'
+
+   # 前端
+   cd ..
+   pnpm --filter @multica/core typecheck
+   pnpm --filter @multica/views typecheck
+   pnpm --filter @multica/core exec vitest run runtimes/rate-limits.test.ts
+   pnpm --filter @multica/views exec vitest run voice/use-web-voice.test.tsx voice/voice-ui.test.tsx runtimes/components/usage-section.test.tsx runtimes/components/rate-limit-section.test.tsx agents/components/agent-row-actions.test.tsx settings/components/settings-page.test.tsx
+   ```
+
+5. 合并回 `multica-cn`，推送并等待 GitHub CN CI 通过。
+6. 更新 `.github/upstream-sync.json` 的 `commit`、`release_tag`、`synced_at`。
+7. 推送 `multica-cn` 到 fork；如果同步过程中有值得记录的变更，在发布说明中列清楚。
+
+## 日常反馈处理
+
+- 用户反馈统一走 GitHub Issues，模板在 `.github/ISSUE_TEMPLATE/`。
+- 标签约定：
+  - `bug`：确认的缺陷
+  - `enhancement`：功能建议
+  - `needs-triage`：等待分拣
+  - `upstream-sync`：上游同步相关
+  - `maintenance`：分支维护任务
+  - `triage`：每日反馈归集
+- 每周优先处理：崩溃 / 数据错误 / 运行时完全不可用 / 安全问题；其它问题集中排期。
+- 涉及账号 token、Cookie、密钥、个人路径的内容不要公开贴在 Issue；引导用户脱敏。
+
+## 发布节奏
+
+- 版本号建议：`vX.Y.Z-cn.N`，例如 `v0.17.4-cn.1`，每次 CN 修复递增 `N`。
+- 发布前必须 CN CI 通过，并在 release notes 中写清：
+  - 基于哪个上游版本/提交
+  - 本版本 CN 改动
+  - 数据库迁移和升级注意事项（如有）
+  - 已知问题
+- 安全漏洞、严重崩溃、国内客户端升级导致不可用时随时 hotfix。
+
+## 保护边界
+
+- 保留原始 `LICENSE`、`NOTICE`、Multica 品牌和界面版权归属信息；不要移除或替换 Multica Logo/产品名。
+- 本机 VPN 代理设置仅适用于本机部署 / 本地客户端，不适用于公开托管 SaaS。
+- 不提交个人本机路径、账号、token、Cookie、`.env`、`server/server.exe` 等本地文件。
+- 不修改用户本机代理软件配置（例如 v2rayN 配置/代码）。
+- 自动化只做检测和归集；合并上游、修改代码、发布版本需要经过 CI 和人工确认。

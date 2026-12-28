@@ -1,0 +1,150 @@
+name: CN Weekly Maintenance
+
+on:
+  schedule:
+    # 每周一 01:37 UTC = 09:37 Asia/Shanghai
+    - cron: "37 1 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: cn-weekly-maintenance
+  cancel-in-progress: false
+
+jobs:
+  weekly:
+    name: Weekly upstream sync and triage task
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Create or update weekly maintenance issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const baseline = JSON.parse(fs.readFileSync('.github/upstream-sync.json', 'utf8'));
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const upstreamOwner = 'multica-ai';
+            const upstreamRepo = 'multica';
+            const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
+
+            async function ensureLabel(name, color, description) {
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name });
+              } catch (error) {
+                if (error.status !== 404) throw error;
+                await github.rest.issues.createLabel({ owner, repo, name, color, description });
+              }
+            }
+            await ensureLabel('maintenance', 'bfd4f2', '分支维护任务');
+            await ensureLabel('upstream-sync', '1d76db', '上游同步任务');
+            await ensureLabel('needs-triage', 'fbca04', '等待维护者分拣');
+
+            let latestRelease = null;
+            try {
+              latestRelease = (await github.rest.repos.getLatestRelease({ owner: upstreamOwner, repo: upstreamRepo })).data;
+            } catch (error) {
+              core.warning(`Unable to fetch upstream release: ${error.message}`);
+            }
+
+            let compare = null;
+            let upstreamHead = null;
+            try {
+              const ref = await github.rest.git.getRef({ owner: upstreamOwner, repo: upstreamRepo, ref: 'heads/main' });
+              upstreamHead = ref.data.object.sha;
+              compare = (await github.rest.repos.compareCommits({
+                owner: upstreamOwner,
+                repo: upstreamRepo,
+                base: baseline.commit,
+                head: upstreamHead,
+              })).data;
+            } catch (error) {
+              core.warning(`Unable to compare upstream main: ${error.message}`);
+            }
+
+            const commits = (compare && compare.commits ? compare.commits : []).slice(-20).reverse();
+            const commitLines =
+              commits.length === 0
+                ? '- 暂无新提交'
+                : commits
+                    .map((commit) => `- [\`${commit.sha.slice(0, 7)}\`](${commit.html_url}) ${(commit.commit.message || '').split('\n')[0]}`)
+                    .join('\n');
+
+            const allOpen = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const openIssues = allOpen.filter((item) => !item.pull_request && !item.title.startsWith('[每周维护]'));
+            const triageIssues = openIssues.filter((item) => (item.labels || []).some((label) => ['needs-triage', 'bug', 'triage'].includes(label.name)));
+            const issueLines =
+              triageIssues.length === 0
+                ? '- 暂无待处理的 bug / needs-triage issue'
+                : triageIssues
+                    .slice(0, 30)
+                    .map((issue) => {
+                      const labels = (issue.labels || []).map((label) => `\`${label.name}\``).join(' ');
+                      return `- [#${issue.number} ${issue.title}](${issue.html_url}) ${labels}`;
+                    })
+                    .join('\n');
+
+            const title = `[每周维护] 上游同步与反馈处理 (${today})`;
+            const body = [
+              '# Multica CN 每周维护',
+              '',
+              `日期：${today}（Asia/Shanghai）`,
+              '',
+              '## 上游状态',
+              `- 当前基线版本：\`${baseline.release_tag}\``,
+              `- 当前基线提交：\`${baseline.commit}\``,
+              `- 上游最新 Release：${latestRelease ? `[\`${latestRelease.tag_name}\`](${latestRelease.html_url})` : 'unknown'}`,
+              `- 上游 main：\`${upstreamHead || 'unknown'}\``,
+              `- 领先基线提交数：${compare ? compare.ahead_by : 'unknown'}`,
+              '',
+              '### 最近的上游提交',
+              commitLines,
+              '',
+              '## 待处理反馈',
+              issueLines,
+              '',
+              '## 本周处理清单',
+              '- [ ] 将上游 main 同步到 `upstream-sync` 并解决冲突',
+              '- [ ] 运行 CN CI；必要时本地构建并实测关键路径',
+              '- [ ] 验证通过后合入 `multica-cn`',
+              '- [ ] 更新 `.github/upstream-sync.json` 的 commit / release_tag / synced_at',
+              '- [ ] 处理本周 bug、回归和高优先级反馈',
+              '- [ ] 按需发布 `vX.Y.Z-cn.N` 并写 release notes',
+            ].join('\n');
+
+            const existing = allOpen.find((issue) => !issue.pull_request && issue.title === title);
+            if (existing) {
+              await github.rest.issues.update({ owner, repo, issue_number: existing.number, body });
+              core.info(`Updated weekly maintenance issue #${existing.number}`);
+              return;
+            }
+
+            const payload = {
+              owner,
+              repo,
+              title,
+              body,
+              labels: ['maintenance', 'upstream-sync'],
+            };
+            try {
+              const created = await github.rest.issues.create({ ...payload, assignees: [owner] });
+              core.info(`Created weekly maintenance issue #${created.data.number}`);
+            } catch (error) {
+              core.warning(`Create with assignee failed, retrying without assignee: ${error.message}`);
+              await github.rest.issues.create(payload);
+            }

@@ -1,83 +1,101 @@
-name: "Bug Report"
-description: Report a bug — something that's broken, crashes, or behaves incorrectly.
+name: "Bug 反馈"
+description: 报告崩溃、运行异常、功能不符合预期等问题。
 title: "[Bug]: "
-labels: ["bug"]
+labels: ["bug", "needs-triage"]
 body:
-  - type: textarea
-    id: description
+  - type: input
+    id: version
     attributes:
-      label: Problem
-      description: What went wrong, and how does it affect what you are trying to do?
-      placeholder: |
-        When I ..., the app ..., so I cannot ...
+      label: 版本 / 分支 / 提交
+      description: 你使用的是哪个 Multica CN 版本或提交？例如 v0.17.4-cn.1 或 commit sha。
+      placeholder: "例如：v0.17.4-cn.1 / multica-cn @ xxxxxxx"
     validations:
       required: true
 
-  - type: textarea
-    id: expected
+  - type: dropdown
+    id: deployment
     attributes:
-      label: Expected behavior
-      description: What should happen instead?
+      label: 使用方式
+      description: 你是在本机自托管、本地客户端还是其它方式运行？
+      options:
+        - 本机原生部署
+        - Docker / 私有服务器自托管
+        - 本地客户端
+        - 其它
+    validations:
+      required: true
+
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: 涉及运行时（可复选）
+      description: 问题与哪个 CLI 运行时或页面相关？
+      multiple: true
+      options:
+        - 豆包工作
+        - WorkBuddy
+        - DeepSeek Harness
+        - Grok Build
+        - Codex
+        - 语音输入
+        - 本机 VPN 代理
+        - 用量 / 积分面板
+        - 智能体探活 / 归档
+        - 其它 / 不确定
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 问题描述
+      description: 发生了什么？对使用造成了什么影响？
+      placeholder: "例如：打开用量面板后，WorkBuddy 的每日明细为空……"
     validations:
       required: true
 
   - type: textarea
     id: reproduction
     attributes:
-      label: Steps to reproduce
-      description: Describe the actions that led to the problem. If it is intermittent, include how often it happens and what you tried.
+      label: 复现步骤
+      description: 请尽量写出可重复的操作步骤，以及出现问题的频率。
       placeholder: |
-        1. Go to ...
-        2. Do ...
-        3. Observe ...
+        1. 打开……
+        2. 点击……
+        3. 看到……
     validations:
       required: true
 
   - type: textarea
-    id: screenshots
+    id: expected
     attributes:
-      label: Screenshots or logs (optional)
-      description: Attach screenshots or recordings, or paste the relevant error message or log excerpt.
+      label: 期望结果
+      description: 正常情况下你期望看到什么？
+    validations:
+      required: true
 
   - type: textarea
-    id: context
+    id: logs
     attributes:
-      label: Environment (optional)
-      description: Include the affected app or CLI version, operating system, and browser if relevant.
-
-  - type: dropdown
-    id: deployment
-    attributes:
-      label: Deployment type
-      description: Are you using the Official App (multica.ai) or a self-hosted instance?
-      options:
-        - Official App
-        - self-host
+      label: 日志 / 截图 / 录屏
+      description: 请先删除 token、Cookie、账号、密钥等敏感信息，再粘贴日志或上传截图。
+      placeholder: "可粘贴报错日志、浏览器控制台信息、托盘日志或截图"
     validations:
-      required: true
+      required: false
 
-  - type: dropdown
-    id: area
+  - type: textarea
+    id: environment
     attributes:
-      label: Area
-      description: >-
-        Which part of Multica is this about? Areas marked community-maintained are
-        looked after by volunteer maintainers — see
-        https://multica.ai/docs/community-maintained. Please do not @-mention a
-        maintainer directly; we route reports from here.
-      options:
-        - Web app
-        - Desktop app
-        - Mobile app (iOS)
-        - CLI
-        - Agents and runtimes
-        - Issues, projects and workspaces
-        - Chat integration — Feishu / Lark or Slack
-        - Chat integration — DingTalk (community-maintained)
-        - Chat integration — WeCom (community-maintained)
-        - Chat integration — Telegram (community-maintained)
-        - Chat integration — WeChat (community-maintained)
-        - Self-hosting and deployment
-        - Other / not sure
+      label: 运行环境
+      description: 操作系统、浏览器、Node / Go 版本、相关 CLI 版本等。
+      placeholder: "例如：Windows 11 / Edge 最新版 / Node 22 / 豆包工作 CLI x.x.x"
     validations:
-      required: true
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索过已有 Issue，确认不是重复问题
+          required: true
+        - label: 我已移除日志和截图中的密钥、token、个人路径等敏感信息
+          required: true

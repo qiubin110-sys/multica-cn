@@ -1,0 +1,7 @@
+{
+  "upstream_repository": "multica-ai/multica",
+  "upstream_branch": "main",
+  "commit": "69c61b32cc086cf2213003e40c1eb54676ecd88c",
+  "release_tag": "v0.17.4",
+  "synced_at": "2026-12-28"
+}

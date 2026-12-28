@@ -1,0 +1,96 @@
+name: CN CI
+
+on:
+  push:
+    branches: [multica-cn]
+  pull_request:
+    branches: [multica-cn]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cn-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend build and CN tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v5.6.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Build server
+        run: go build -o /tmp/multica-server ./cmd/server
+
+      - name: Compile modified test packages
+        run: go test -run '^$' ./internal/vpnconfig ./pkg/agent ./internal/daemon ./internal/handler
+
+      - name: Test VPN config
+        run: go test -count=1 ./internal/vpnconfig
+
+      - name: Test CN agent runtime metadata
+        run: go test -count=1 ./pkg/agent -run 'Test(Doubao|ParseDoubao|FormatDoubao|Workbuddy|WorkBuddy|ParseWorkbuddy|NormalizeWorkBuddy|ProviderModelMetadata|.*RateLimit)'
+
+      - name: Test active-agent probe gating and VPN gate
+        run: go test -count=1 ./internal/daemon -run 'Test(VpnGate|StartupMayProceedWithoutRuntimes|DurationUntilNextLocalMidnight|ParseDshModelCatalogFrame|ProbeDshModelCatalog|ParseCodexLoginStatus|ParseGrokModelsOutput|ParseAntigravityModelsOutput|ParseMuseUsageOutput|OutputMentionsAuthFailure)'
+
+  frontend:
+    name: Frontend typecheck, CN tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4.3.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6.5.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck core and views
+        run: |
+          pnpm --filter @multica/core typecheck
+          pnpm --filter @multica/views typecheck
+
+      - name: Test CN core changes
+        run: pnpm --filter @multica/core exec vitest run runtimes/rate-limits.test.ts
+
+      - name: Test CN views changes
+        run: |
+          pnpm --filter @multica/views exec vitest run \
+            voice/use-web-voice.test.tsx \
+            voice/voice-ui.test.tsx \
+            runtimes/components/usage-section.test.tsx \
+            runtimes/components/rate-limit-section.test.tsx \
+            agents/components/agent-row-actions.test.tsx \
+            settings/components/settings-page.test.tsx
+
+      - name: Build web
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: pnpm --filter @multica/web build
