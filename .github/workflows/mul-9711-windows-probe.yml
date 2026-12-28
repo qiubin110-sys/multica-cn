@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [untouched, quit, relaunch]
+        scenario: [locked-idle, locked-relaunch]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:

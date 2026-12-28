@@ -26,7 +26,7 @@ $watch = Start-ThreadJob -ArgumentList $events, $t0 -ScriptBlock {
   while ($true) {
     $now = @{}
     foreach ($p in Get-Process -ErrorAction SilentlyContinue) {
-      if ($p.ProcessName -match '^(multica|old-uninstaller|elevate)') { $now[$p.Id] = "$($p.ProcessName) title='$($p.MainWindowTitle)'" }
+      if ($p.ProcessName -match '^(multica|old-uninstaller|elevate|powershell|taskkill)') { $now[$p.Id] = "$($p.ProcessName) title='$($p.MainWindowTitle)'" }
     }
     $s = "{0,7:n1}s" -f ((Get-Date) - $t0).TotalSeconds
     foreach ($k in $now.Keys) { if ($seen[$k] -ne $now[$k]) { Add-Content $events "$s  + pid $k $($now[$k])" } }
@@ -48,7 +48,18 @@ try {
   Say "staged=$(Test-Path "$pending\update-info.json") files=$((Get-ChildItem $pending -ErrorAction SilentlyContinue).Name -join ',')"
   Start-Sleep 4
 
-  if ($Scenario -eq "untouched") {
+  $lock = $null
+  if ($Scenario -like "locked*") {
+    # Readable, but not renamable or deletable: what a scanner or backup tool does.
+    $lock = [IO.File]::Open("$inst\resources\app.asar", "Open", "Read", "Read")
+    Say "holding app.asar open"
+  }
+  if ($Scenario -eq "locked-idle") {
+    CloseApp; $null = $app.WaitForExit(30000)
+    $s = Get-Date; Start-Sleep 1
+    while ((InstallerRunning) -and ((Get-Date) - $s).TotalSeconds -lt 120) { Start-Sleep -Milliseconds 500 }
+    Say ("install with a locked file: still running={0} after {1:n1}s version={2}" -f (InstallerRunning), ((Get-Date) - $s).TotalSeconds, (DiskVersion))
+  } elseif ($Scenario -eq "untouched") {
     Get-Process Multica | Stop-Process -Force
     Start-Sleep 2
     $app = Launch
@@ -80,6 +91,7 @@ try {
         Say ("launch {0}: version={1} waited={2}s installerRunning={3} exited={4} after {5:n1}s code={6} versionNow={7} installerNow={8}" -f $i, $v, $w, $busy, $done, ((Get-Date) - $s).TotalSeconds, $app.ExitCode, (DiskVersion), (InstallerRunning))
         if (-not $done) {
           if ($v -like "$To*") { break }
+          Say "launch $i survived; pending=$((Get-ChildItem $pending -ErrorAction SilentlyContinue).Name -join ',')"
           CloseApp; $null = $app.WaitForExit(30000)
         }
       }
