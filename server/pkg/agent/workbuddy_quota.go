@@ -122,18 +122,18 @@ type workbuddyStoredFile struct {
 }
 
 type workbuddyCredential struct {
-	AccessToken       string
-	RefreshToken      string
-	ExpiresAt         time.Time
-	RefreshExpiresAt  time.Time
-	Domain            string
-	UID               string
-	Nickname          string
-	Uin               string
-	EnterpriseID      string
-	SavedAt           time.Time
-	Account           map[string]any
-	AuthFile          workbuddyStoredFile
+	AccessToken      string
+	RefreshToken     string
+	ExpiresAt        time.Time
+	RefreshExpiresAt time.Time
+	Domain           string
+	UID              string
+	Nickname         string
+	Uin              string
+	EnterpriseID     string
+	SavedAt          time.Time
+	Account          map[string]any
+	AuthFile         workbuddyStoredFile
 }
 
 func (c *workbuddyCredential) expired(now time.Time) bool {
@@ -752,29 +752,29 @@ type WorkBuddyCreditPackage struct {
 // WorkBuddyCredits is the account-wide points balance. It is not tied to this
 // runtime's tasks; the runtime page shows it as official account credits.
 type WorkBuddyCredits struct {
-	Total         float64                   `json:"total"`
-	TotalSize     float64                   `json:"total_size"`
-	Enterprise    bool                      `json:"enterprise,omitempty"`
-	Packages      []WorkBuddyCreditPackage  `json:"packages"`
-	NearestExpiry *time.Time                `json:"nearest_expiry,omitempty"`
+	Total         float64                  `json:"total"`
+	TotalSize     float64                  `json:"total_size"`
+	Enterprise    bool                     `json:"enterprise,omitempty"`
+	Packages      []WorkBuddyCreditPackage `json:"packages"`
+	NearestExpiry *time.Time               `json:"nearest_expiry,omitempty"`
 }
 
 func workBuddyBillingHeaders(cred *workbuddyCredential) map[string]string {
 	headers := map[string]string{
-		"Authorization":        "Bearer " + cred.AccessToken,
-		"Accept":               "application/json",
-		"Content-Type":         "application/json",
-		"User-Agent":           "WorkBuddy/" + workBuddyUserAgentVersion,
-		"X-Requested-With":     "XMLHttpRequest",
-		"X-CodeBuddy-Request":  "1",
-		"Accept-Language":      "zh-CN",
-		"Origin":               workBuddyBaseURL,
-		"Referer":              workBuddyBaseURL + "/",
-		"X-Agent-Purpose":      "conversation",
-		"X-IDE-Name":           workBuddyAttributionName,
-		"X-IDE-Type":           workBuddyAttributionName,
-		"X-IDE-Version":        workBuddyUserAgentVersion,
-		"X-Product":            workBuddyAttributionName,
+		"Authorization":       "Bearer " + cred.AccessToken,
+		"Accept":              "application/json",
+		"Content-Type":        "application/json",
+		"User-Agent":          "WorkBuddy/" + workBuddyUserAgentVersion,
+		"X-Requested-With":    "XMLHttpRequest",
+		"X-CodeBuddy-Request": "1",
+		"Accept-Language":     "zh-CN",
+		"Origin":              workBuddyBaseURL,
+		"Referer":             workBuddyBaseURL + "/",
+		"X-Agent-Purpose":     "conversation",
+		"X-IDE-Name":          workBuddyAttributionName,
+		"X-IDE-Type":          workBuddyAttributionName,
+		"X-IDE-Version":       workBuddyUserAgentVersion,
+		"X-Product":           workBuddyAttributionName,
 	}
 	if cred.UID != "" {
 		headers["X-User-Id"] = cred.UID
@@ -869,16 +869,13 @@ func fetchWorkBuddyCredits(ctx context.Context, cred *workbuddyCredential) (*Wor
 	}
 
 	now := time.Now()
-	format := func(t time.Time) string {
-		return t.Format("2006-01-02 15:04:05")
-	}
 	body := map[string]any{
-		"PageNumber":                1,
-		"PageSize":                  100,
-		"ProductCode":               "p_tcaca",
-		"Status":                    []int{0, 3},
-		"PackageEndTimeRangeBegin":  format(now),
-		"PackageEndTimeRangeEnd":    format(now.AddDate(101, 0, 0)),
+		"PageNumber":               1,
+		"PageSize":                 100,
+		"ProductCode":              "p_tcaca",
+		"Status":                   []int{0, 3},
+		"PackageEndTimeRangeBegin": now.Format("2006-01-02 15:04:05"),
+		"PackageEndTimeRangeEnd":   now.AddDate(101, 0, 0).Format("2006-01-02 15:04:05"),
 	}
 	raw, status, err := wbJSONRequest(ctx, http.MethodPost, workBuddyBaseURL+"/v2/billing/meter/get-user-resource", headers, body)
 	if err != nil {
@@ -898,7 +895,20 @@ func fetchWorkBuddyCredits(ctx context.Context, cred *workbuddyCredential) (*Wor
 		data = response
 	}
 	accounts, _ := data["Accounts"].([]any)
+	return parseWorkBuddyCredits(accounts, now), nil
+}
 
+// parseWorkBuddyCredits turns the billing package rows into the account-wide
+// remaining balance and the capacity total.
+//
+// The total is intentionally based on each package's natural validity window
+// (CycleEndTime), not on ExpiredTime: WorkBuddy rewrites ExpiredTime to the
+// moment a package is fully consumed. If an exhausted package were dropped
+// from the total immediately, consuming a package would make "积分总额度"
+// shrink in the middle of the day. Keeping its size until its natural cycle
+// ends makes the total stable after that day's packages arrive, while only
+// CapacityRemain contributes to the remaining balance.
+func parseWorkBuddyCredits(accounts []any, now time.Time) *WorkBuddyCredits {
 	nowMs := now.UnixMilli()
 	credits := &WorkBuddyCredits{Packages: []WorkBuddyCreditPackage{}}
 	for _, rawAccount := range accounts {
@@ -939,13 +949,7 @@ func fetchWorkBuddyCredits(ctx context.Context, cred *workbuddyCredential) (*Wor
 			monthly = int(ct) == 4
 		}
 		size := precise("CycleCapacitySize", "CapacitySize")
-		_, hasCycleRemainKey := account["CycleCapacityRemain"]
-		_, hasCycleRemainKey2 := account["CycleCapacityRemainPrecise"]
-		hasCycle := hasCycleRemainKey || hasCycleRemainKey2
 		remain := precise("CapacityRemain")
-		if hasCycle {
-			remain = precise("CycleCapacityRemain")
-		}
 		if remain < 0 {
 			remain = 0
 		}
@@ -963,9 +967,22 @@ func fetchWorkBuddyCredits(ctx context.Context, cred *workbuddyCredential) (*Wor
 				expiresAt = cycleEnd
 			}
 		}
-		if !monthly && (remain <= 0 || (expiresAt != nil && expiresAt.UnixMilli() <= nowMs)) {
+
+		// Natural validity is the package's billing cycle. ExpiredTime on a
+		// non-monthly row is rewritten when the user exhausts it, so it only
+		// suppresses the remaining balance; the granted size stays in the
+		// day's total until the natural cycle ends.
+		naturalEnd := cycleEnd
+		if naturalEnd == nil {
+			naturalEnd = expiresAt
+		}
+		if naturalEnd != nil && naturalEnd.UnixMilli() <= nowMs {
 			continue
 		}
+		if expiresAt != nil && expiresAt.UnixMilli() <= nowMs {
+			remain = 0
+		}
+
 		name := wbString(account, "PackageName", "packageName")
 		if name == "" {
 			name = "(未命名套餐)"
@@ -984,13 +1001,13 @@ func fetchWorkBuddyCredits(ctx context.Context, cred *workbuddyCredential) (*Wor
 			credits.TotalSize += remain
 		}
 		credits.Total += remain
-		if expiresAt != nil && !monthly {
+		if expiresAt != nil && !monthly && remain > 0 {
 			if credits.NearestExpiry == nil || expiresAt.Before(*credits.NearestExpiry) {
 				credits.NearestExpiry = expiresAt
 			}
 		}
 	}
-	return credits, nil
+	return credits
 }
 
 func firstAny(m map[string]any, keys ...string) any {
@@ -1031,12 +1048,12 @@ func probeWorkBuddyRateLimits(ctx context.Context, _ Command) (*RateLimitSnapsho
 		Status:      RateLimitStatusAllowed,
 	})
 	accountCredits := &RateLimitAccountCredits{
-		Provider: "workbuddy",
-		Total:    credits.Total,
-		TotalSize: credits.TotalSize,
-		Used:     math.Max(0, credits.TotalSize-credits.Total),
-		Currency: "credits",
-		UpdatedAt: now,
+		Provider:   "workbuddy",
+		Total:      credits.Total,
+		TotalSize:  credits.TotalSize,
+		Used:       math.Max(0, credits.TotalSize-credits.Total),
+		Currency:   "credits",
+		UpdatedAt:  now,
 		Enterprise: credits.Enterprise,
 	}
 	for _, pkg := range credits.Packages {
