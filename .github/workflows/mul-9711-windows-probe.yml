@@ -1,0 +1,24 @@
+name: MUL-9711 Windows updater probe (temporary)
+
+on:
+  push:
+    branches: [agent/forge-builder/mul-9711-windows-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [untouched, quit, relaunch]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - name: Probe
+        shell: pwsh
+        run: ./mul-9711-probe.ps1 -Scenario ${{ matrix.scenario }}
