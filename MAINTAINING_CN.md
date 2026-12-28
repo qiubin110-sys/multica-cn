@@ -19,11 +19,12 @@
   - 触发：推送到 `multica-cn`、针对 `multica-cn` 的 PR、手动触发。
   - 内容：Go 编译、CN 相关后端测试、前端 typecheck / 定向测试 / Web 构建。
 - **CN Daily Maintenance**（`.github/workflows/cn-daily-maintenance.yml`）
-  - 每天 09:17（Asia/Shanghai）运行。
+  - 每天 19:17（Asia/Shanghai）运行。
   - 检查上游新 Release；有新版时创建/更新 `upstream-sync` 提醒 Issue。
   - 自动归集最近 24 小时的 Issue 和评论，更新 `[反馈归集] Multica CN 每日待处理`，并给无标签 Issue 补 `needs-triage`。
+  - 上游贡献板块只初筛 `open` 且他人最新回复晚于我们最新回复的 Issue / PR，保留作者回复原文；每日 20:05 本地维护任务再补全“我的理解 / 所需动作”，并剔除仅通知、已解决、无需回复项。
 - **CN Weekly Maintenance**（`.github/workflows/cn-weekly-maintenance.yml`）
-  - 每周一 09:37（Asia/Shanghai）运行。
+  - 每周一 19:37（Asia/Shanghai）运行。
   - 创建 `[每周维护] 上游同步与反馈处理 (YYYY-MM-DD)` 任务 Issue，列出上游新提交和待处理反馈。
 
 自动化只负责检测、归集和建任务，**不会自动合并上游、自动改代码或自动发版**。

@@ -217,7 +217,9 @@ jobs:
 
             const upstreamOwner = 'multica-ai';
             const upstreamRepo = 'multica';
-            let upstreamSubmissions = '- 暂无（或本轮读取失败，请查看工作流日志）';
+            const ignoreBotLogins = new Set(['github-actions[bot]', 'dependabot[bot]', 'codecov[bot]']);
+            let upstreamSubmissions = '- 暂无等待我们回复的上游 Issue / PR（或本轮读取失败，请查看工作流日志）';
+            let upstreamSkipped = 0;
             try {
               const search = await github.rest.search.issuesAndPullRequests({
                 q: `repo:${upstreamOwner}/${upstreamRepo} author:${owner}`,
@@ -226,33 +228,54 @@ jobs:
                 per_page: 50,
               });
               const items = search.data.items || [];
-              if (items.length > 0) {
-                const rows = [];
-                for (const item of items) {
-                  let latestOther = null;
-                  let latestOurs = null;
-                  try {
-                    const comments = await github.paginate(github.rest.issues.listComments, {
-                      owner: upstreamOwner,
-                      repo: upstreamRepo,
-                      issue_number: item.number,
-                      per_page: 100,
-                    });
-                    for (const comment of comments) {
-                      if (comment.user && comment.user.login === owner) latestOurs = comment;
-                      else latestOther = comment;
+              const awaiting = [];
+              for (const item of items) {
+                let latestOther = null;
+                let latestOurs = null;
+                try {
+                  const comments = await github.paginate(github.rest.issues.listComments, {
+                    owner: upstreamOwner,
+                    repo: upstreamRepo,
+                    issue_number: item.number,
+                    per_page: 100,
+                  });
+                  for (const comment of comments) {
+                    if (comment.user && comment.user.login === owner) {
+                      latestOurs = comment;
+                    } else if (comment.user && !ignoreBotLogins.has(comment.user.login)) {
+                      latestOther = comment;
                     }
-                  } catch (error) {
-                    core.warning(`Unable to read comments for upstream #${item.number}: ${error.message}`);
                   }
-                  const kind = item.pull_request ? 'PR' : 'Issue';
-                  const excerpt = latestOther
-                    ? `${latestOther.user ? latestOther.user.login : 'unknown'}（${latestOther.created_at.slice(0, 10)}）：${(latestOther.body || '').replace(/\s+/g, ' ').trim().slice(0, 140)} — ${latestOther.html_url}`
-                    : '暂无他人回复';
-                  const ours = latestOurs ? `已回复（${latestOurs.created_at.slice(0, 10)}）` : '尚未回复';
-                  rows.push(`- [#${item.number} ${item.title}](${item.html_url}) — ${kind} ${item.state} — ${ours} — 最新他人回复：${excerpt}`);
+                } catch (error) {
+                  core.warning(`Unable to read comments for upstream #${item.number}: ${error.message}`);
                 }
-                upstreamSubmissions = rows.join('\n');
+                const open = item.state === 'open';
+                const latestOtherIsNewer =
+                  latestOther && (!latestOurs || Date.parse(latestOther.created_at) > Date.parse(latestOurs.created_at));
+                if (open && latestOtherIsNewer) {
+                  awaiting.push({ item, latestOther });
+                } else {
+                  upstreamSkipped += 1;
+                }
+              }
+              if (awaiting.length > 0) {
+                upstreamSubmissions = awaiting
+                  .map(({ item, latestOther }) => {
+                    const kind = item.pull_request ? 'PR' : 'Issue';
+                    const who = latestOther.user ? latestOther.user.login : 'unknown';
+                    const date = latestOther.created_at.slice(0, 10);
+                    const rawBody = (latestOther.body || '').trim() || '（无正文）';
+                    const quotedBody = rawBody.split(/\r?\n/).map((line) => `> ${line}`).join('\n');
+                    return [
+                      `### #${item.number} ${item.title}`,
+                      `- 类型/状态：${kind} ${item.state}`,
+                      `- 链接：${item.html_url}`,
+                      `- 最新他人回复：${who}（${date}）${latestOther.html_url}`,
+                      '- 作者回复原文：',
+                      quotedBody,
+                    ].join('\n');
+                  })
+                  .join('\n\n');
               }
             } catch (error) {
               core.warning(`Unable to track upstream contributions: ${error.message}`);
@@ -275,10 +298,13 @@ jobs:
               '## 当前开放的 Issue',
               listIssues(openIssues, 30),
               '',
-              '## 上游贡献 Issue / PR 进展（multica-ai/multica）',
+              '## 上游贡献 · 等待我们回复（自动初筛）',
+              '<!-- upstream-awaiting:start -->',
               upstreamSubmissions,
+              '<!-- upstream-awaiting:end -->',
               '',
-              '> 该板块仅自动归集，不自动向上游回复或重提 PR；由每日维护任务判断是否需要补充信息。',
+              `> 已剔除 ${upstreamSkipped} 条已关闭、我们已是最新回复或暂无他人回复的条目；初筛仅保留 open 且他人最新回复晚于我们最新回复的 Issue / PR。`,
+              '> 每日 20:05 本地维护任务会在此区块补全“我的理解 / 所需动作”，并剔除仅通知、已解决、无需回复项；自动初筛不自动向上游回复或提 PR。',
               '',
               '> 本 Issue 由 `CN Daily Maintenance` 自动更新，仅做归集，不自动修改代码。',
             ].join('\n');
