@@ -20,6 +20,9 @@ concurrency:
 
 jobs:
   verify:
+    # Forks (including CN tags such as v0.18.0-cn.1) must not run the upstream
+    # full Go race test suite on tag pushes; CN CI already verifies the fork.
+    if: github.repository_owner == 'multica-ai'
     runs-on: ubuntu-latest
     outputs:
       tag_name: ${{ steps.release_meta.outputs.tag_name }}
