@@ -2,8 +2,8 @@ name: CN Weekly Maintenance
 
 on:
   schedule:
-    # 每周一 01:37 UTC = 09:37 Asia/Shanghai
-    - cron: "37 1 * * 1"
+    # 每周一 11:37 UTC = 19:37 Asia/Shanghai（贴合官方工作日发布节奏，CN 晚约 1 小时）
+    - cron: "37 11 * * 1"
   workflow_dispatch:
 
 permissions:
