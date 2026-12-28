@@ -26,7 +26,13 @@ export const weeklyCostStackConfig = {
   cacheWrite: { label: "Cache write", color: "var(--chart-3)" },
 } satisfies ChartConfig;
 
-export function WeeklyCostChart({ data }: { data: WeeklyCostStackData[] }) {
+export function WeeklyCostChart({
+  data,
+  currency = "$",
+}: {
+  data: WeeklyCostStackData[];
+  currency?: string;
+}) {
   const { t } = useT("runtimes");
   return (
     <ChartContainer config={weeklyCostStackConfig} className="aspect-[3/1] w-full">
@@ -43,7 +49,7 @@ export function WeeklyCostChart({ data }: { data: WeeklyCostStackData[] }) {
           tickLine={false}
           axisLine={false}
           tickMargin={8}
-          tickFormatter={(v: number) => `$${v}`}
+          tickFormatter={(v: number) => `${currency}${v}`}
           width="auto"
         />
         <ChartTooltip
@@ -62,7 +68,7 @@ export function WeeklyCostChart({ data }: { data: WeeklyCostStackData[] }) {
               }}
               formatter={(value, name) =>
                 typeof value === "number"
-                  ? `$${value.toFixed(2)} ${name}`
+                  ? `${currency}${value.toFixed(2)} ${name}`
                   : `${value} ${name}`
               }
               footer={(payload) => {
@@ -75,7 +81,7 @@ export function WeeklyCostChart({ data }: { data: WeeklyCostStackData[] }) {
                   <div className="flex items-center justify-between gap-2 font-medium">
                     <span>{t(($) => $.charts.tooltip_total)}</span>
                     <span className="font-mono tabular-nums">
-                      ${total.toFixed(2)}
+                      {currency}{total.toFixed(2)}
                     </span>
                   </div>
                 );

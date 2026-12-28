@@ -472,7 +472,7 @@
     "daily_metric_cost": "コスト",
     "daily_metric_tokens": "トークン",
     "weekly_partial_label": "{{range}}(一部 · 7 日中 {{covered}} 日)",
-    "heatmap_caption": "直近 26 週 · 日別の $ 強度(ここでは期間セレクターは無視されます)",
+    "heatmap_caption": "直近 26 週 · 日別の {{currency}} 強度(ここでは期間セレクターは無視されます)",
     "legend_input": "入力",
     "legend_output": "出力",
     "legend_cache_read": "キャッシュ読み取り",
@@ -480,7 +480,7 @@
     "empty_no_usage": "この期間には使用量がありません。",
     "empty_pricing_missing": "トークンは記録されましたが、次のモデルの価格情報がありません:",
     "empty_pricing_hint": "コスト合計に含めるには、カスタム単価を設定してください。",
-    "empty_zero_cost": "トークンは記録されましたが、コスト計算の結果は $0 でした。",
+    "empty_zero_cost": "トークンは記録されましたが、コスト計算の結果は {{currency}}0 でした。",
     "unmapped_notice_other": "管理された価格がないモデルが {{count}} 個あり、そのトークンはコスト合計から除外されています。",
     "custom_pricing": {
       "open_button": "カスタム価格を設定",

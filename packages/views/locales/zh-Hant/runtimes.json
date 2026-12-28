@@ -472,7 +472,7 @@
     "daily_metric_cost": "費用",
     "daily_metric_tokens": "Token",
     "weekly_partial_label": "{{range}}（未滿 · 已過 {{covered}} / 7 天）",
-    "heatmap_caption": "最近 26 周 · 每日 $ 強度（此處忽略上方時間範圍）",
+    "heatmap_caption": "最近 26 周 · 每日 {{currency}} 強度（此處忽略上方時間範圍）",
     "legend_input": "輸入",
     "legend_output": "輸出",
     "legend_cache_read": "快取讀取",
@@ -480,7 +480,7 @@
     "empty_no_usage": "此期間無使用記錄。",
     "empty_pricing_missing": "記錄到 token，但缺少這些模型的價格：",
     "empty_pricing_hint": "可以設定自定義價格，把它們也納入費用統計。",
-    "empty_zero_cost": "記錄到 token，但費用計算結果為 $0。",
+    "empty_zero_cost": "記錄到 token，但費用計算結果為 {{currency}}0。",
     "unmapped_notice_other": "有 {{count}} 個模型沒有維護價格，相關 token 未計入費用統計。",
     "custom_pricing": {
       "open_button": "設定自定義價格",

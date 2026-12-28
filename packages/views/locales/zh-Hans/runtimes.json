@@ -472,7 +472,7 @@
     "daily_metric_cost": "费用",
     "daily_metric_tokens": "Token",
     "weekly_partial_label": "{{range}}（未满 · 已过 {{covered}} / 7 天）",
-    "heatmap_caption": "最近 26 周 · 每日 $ 强度（此处忽略上方时间范围）",
+    "heatmap_caption": "最近 26 周 · 每日 {{currency}} 强度（此处忽略上方时间范围）",
     "legend_input": "输入",
     "legend_output": "输出",
     "legend_cache_read": "缓存读取",
@@ -480,7 +480,7 @@
     "empty_no_usage": "此期间无使用记录。",
     "empty_pricing_missing": "记录到 token，但缺少这些模型的价格：",
     "empty_pricing_hint": "可以设置自定义价格，把它们也纳入费用统计。",
-    "empty_zero_cost": "记录到 token，但费用计算结果为 $0。",
+    "empty_zero_cost": "记录到 token，但费用计算结果为 {{currency}}0。",
     "unmapped_notice_other": "有 {{count}} 个模型没有维护价格，相关 token 未计入费用统计。",
     "custom_pricing": {
       "open_button": "设置自定义价格",

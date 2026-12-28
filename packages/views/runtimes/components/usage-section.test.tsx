@@ -188,6 +188,20 @@ describe("UsageSection — Viewing timezone wiring", () => {
 
     expect(flows.at(-1)).toHaveAttribute("aria-label", "1K");
   });
+
+  it("renders DeepSeek Harness usage in yuan instead of dollars", () => {
+    render(
+      <UsageSection runtime={{ ...RUNTIME, provider: "dsh" }} />,
+      { wrapper: Wrapper },
+    );
+
+    const flows = Array.from(document.querySelectorAll("number-flow-react"));
+    const currencyLabels = flows
+      .map((flow) => flow.getAttribute("aria-label") ?? "")
+      .filter((label) => label.startsWith("$") || label.startsWith("¥"));
+    expect(currencyLabels.length).toBeGreaterThan(0);
+    expect(currencyLabels.every((label) => label.startsWith("¥"))).toBe(true);
+  });
 });
 
 describe("UsageSection — period and grain", () => {

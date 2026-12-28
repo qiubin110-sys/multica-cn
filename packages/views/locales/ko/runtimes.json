@@ -472,7 +472,7 @@
     "daily_metric_cost": "비용",
     "daily_metric_tokens": "토큰",
     "weekly_partial_label": "{{range}} (부분 · 7일 중 {{covered}}일)",
-    "heatmap_caption": "최근 26주 · 일별 $ 강도(여기서는 기간 선택 무시)",
+    "heatmap_caption": "최근 26주 · 일별 {{currency}} 강도(여기서는 기간 선택 무시)",
     "legend_input": "입력",
     "legend_output": "출력",
     "legend_cache_read": "캐시 읽기",
@@ -480,7 +480,7 @@
     "empty_no_usage": "이 기간에는 사용량이 없습니다.",
     "empty_pricing_missing": "토큰은 기록됐지만 가격 정보가 없습니다:",
     "empty_pricing_hint": "비용 합계에 포함하려면 사용자 지정 단가를 설정하세요.",
-    "empty_zero_cost": "토큰은 기록됐지만 비용 계산 결과가 $0입니다.",
+    "empty_zero_cost": "토큰은 기록됐지만 비용 계산 결과가 {{currency}}0입니다.",
     "unmapped_notice_other": "기본 가격이 등록되지 않은 모델 {{count}}개가 있어 해당 토큰은 비용 합계에서 제외됩니다.",
     "custom_pricing": {
       "open_button": "사용자 지정 가격 설정",

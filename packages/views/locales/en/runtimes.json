@@ -481,7 +481,7 @@
     "daily_metric_cost": "Cost",
     "daily_metric_tokens": "Tokens",
     "weekly_partial_label": "{{range}} (partial · {{covered}} / 7 days)",
-    "heatmap_caption": "Last 26 weeks · daily $ intensity (period selector ignored here)",
+    "heatmap_caption": "Last 26 weeks · daily {{currency}} intensity (period selector ignored here)",
     "legend_input": "Input",
     "legend_output": "Output",
     "legend_cache_read": "Cache read",
@@ -489,7 +489,7 @@
     "empty_no_usage": "No usage in this period.",
     "empty_pricing_missing": "Tokens recorded but pricing missing for:",
     "empty_pricing_hint": "Set a custom rate to include them in cost totals.",
-    "empty_zero_cost": "Tokens recorded but cost calculation returned $0.",
+    "empty_zero_cost": "Tokens recorded but cost calculation returned {{currency}}0.",
     "unmapped_notice_one": "{{count}} model has no maintained price — its tokens are excluded from cost totals.",
     "unmapped_notice_other": "{{count}} models have no maintained price — their tokens are excluded from cost totals.",
     "custom_pricing": {

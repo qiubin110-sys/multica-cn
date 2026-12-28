@@ -57,6 +57,8 @@ import { RuntimeProfilesDialog } from "./runtime-profiles-dialog";
 import { RuntimeListVisibility } from "./runtime-list-visibility";
 import {
   computeCostInWindow,
+  currencyForProvider,
+  formatCurrency,
   pctChange,
 } from "../utils";
 import { runtimeRowLabel } from "./runtime-machines";
@@ -301,9 +303,11 @@ export function canReadRuntimeUsage(
 
 export function CostCell({
   runtimeId,
+  provider,
   enabled,
 }: {
   runtimeId: string;
+  provider?: string;
   enabled: boolean;
 }) {
   const { t, i18n } = useT("runtimes");
@@ -321,7 +325,8 @@ export function CostCell({
   const delta = pctChange(cost7d, costPrev7d);
 
   if (usage.length === 0) return <CollectionEmptyValue />;
-  const fmt = cost7d >= 100 ? `$${cost7d.toFixed(0)}` : `$${cost7d.toFixed(2)}`;
+  const currency = currencyForProvider(provider);
+  const fmt = formatCurrency(cost7d, currency);
   const deltaTone =
     delta == null
       ? "text-muted-foreground"
@@ -340,6 +345,7 @@ export function CostCell({
     <span className="flex items-baseline gap-1.5">
       <CurrencyNumberFlow
         value={cost7d}
+        prefix={currency}
         locales={locales}
         aria-label={fmt}
         className="text-caption font-medium text-foreground"
@@ -685,6 +691,7 @@ export function RuntimeList({
         ) : (
           <CostCell
             runtimeId={row.runtime.id}
+            provider={row.runtime.provider}
             enabled={canReadRuntimeUsage(row.runtime, user?.id ?? null)}
           />
         ),

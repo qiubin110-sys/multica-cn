@@ -27,7 +27,8 @@ import { useViewingTimezone } from "../../common/use-viewing-timezone";
 import {
   cacheHitRatePercent,
   formatTokens,
-  formatUsd,
+  formatCurrency,
+  currencyForProvider,
   estimateCost,
   estimateCacheSavings,
   aggregateByDate,
@@ -121,6 +122,7 @@ export function UsageSection({ runtime }: { runtime: AgentRuntime }) {
 
   const costDelta = pctChange(totals.cost, prevTotals.cost);
   const locales = i18n.resolvedLanguage ?? i18n.language;
+  const currency = currencyForProvider(runtime.provider);
 
   return (
     <div className="space-y-5">
@@ -160,8 +162,9 @@ export function UsageSection({ runtime }: { runtime: AgentRuntime }) {
           value={
             <CurrencyNumberFlow
               value={totals.cost}
+              prefix={currency}
               locales={locales}
-              aria-label={formatUsd(totals.cost)}
+              aria-label={formatCurrency(totals.cost, currency)}
             />
           }
           hint={
@@ -188,8 +191,9 @@ export function UsageSection({ runtime }: { runtime: AgentRuntime }) {
           value={
             <CurrencyNumberFlow
               value={totals.cacheSavings}
+              prefix={currency}
               locales={locales}
-              aria-label={formatUsd(totals.cacheSavings)}
+              aria-label={formatCurrency(totals.cacheSavings, currency)}
             />
           }
           accent={totals.cacheSavings > 0 ? "success" : "default"}
@@ -225,10 +229,22 @@ export function UsageSection({ runtime }: { runtime: AgentRuntime }) {
       </div>
 
       {/* Layer 2 — WHEN chart. */}
-      <WhenChart usage={usage} filtered={filtered} days={days} tz={tz} />
+      <WhenChart
+        usage={usage}
+        filtered={filtered}
+        days={days}
+        tz={tz}
+        currency={currency}
+      />
 
       {/* Layer 3 — WHO/WHAT burned the spend. */}
-      <CostByBlock runtimeId={runtimeId} days={days} usage={filtered} tz={tz} />
+      <CostByBlock
+        runtimeId={runtimeId}
+        days={days}
+        usage={filtered}
+        tz={tz}
+        currency={currency}
+      />
 
       {/* Layer 4 — Folded raw view. The Heatmap used to live here too; it
           was promoted into the WHEN chart's toggle, leaving only the
@@ -250,11 +266,13 @@ function WhenChart({
   filtered,
   days,
   tz,
+  currency,
 }: {
   usage: RuntimeUsage[];
   filtered: RuntimeUsage[];
   days: TimeRange;
   tz: string;
+  currency: string;
 }) {
   const { t } = useT("runtimes");
   const { t: tUsage } = useT("usage");
@@ -341,19 +359,20 @@ function WhenChart({
 
       {showHeatmap && (
         <p className="mb-2 text-center text-caption text-muted-foreground">
-          {t(($) => $.usage.heatmap_caption)}
+          {t(($) => $.usage.heatmap_caption, { currency })}
         </p>
       )}
 
       <div className="min-h-[260px]">
         {showHeatmap ? (
-          <ActivityHeatmap usage={usage} tz={tz} />
+          <ActivityHeatmap usage={usage} tz={tz} currency={currency} />
         ) : effectiveDim === "daily" ? (
           <DailyTab
             metric={chartMetric}
             costData={dailyCostStack}
             tokensData={dailyTokens}
             usage={filtered}
+            currency={currency}
           />
         ) : (
           <WeeklyTab
@@ -361,6 +380,7 @@ function WhenChart({
             costData={weeklyCostStack}
             tokensData={weeklyTokens}
             usage={filtered}
+            currency={currency}
           />
         )}
       </div>
@@ -373,11 +393,13 @@ function DailyTab({
   costData,
   tokensData,
   usage,
+  currency,
 }: {
   metric: DailyMetric;
   costData: Parameters<typeof DailyCostChart>[0]["data"];
   tokensData: Parameters<typeof DailyTokensChart>[0]["data"];
   usage: RuntimeUsage[];
+  currency: string;
 }) {
   if (metric === "tokens") {
     // Token chart fires its own empty state: if no tokens were recorded the
@@ -387,12 +409,12 @@ function DailyTab({
       (s, d) => s + d.input + d.output + d.cacheRead + d.cacheWrite,
       0,
     );
-    if (totalTokens === 0) return <EmptyChartState usage={usage} />;
+    if (totalTokens === 0) return <EmptyChartState usage={usage} currency={currency} />;
     return <DailyTokensChart data={tokensData} />;
   }
   const totalCost = costData.reduce((s, d) => s + d.total, 0);
-  if (totalCost === 0) return <EmptyChartState usage={usage} />;
-  return <DailyCostChart data={costData} />;
+  if (totalCost === 0) return <EmptyChartState usage={usage} currency={currency} />;
+  return <DailyCostChart data={costData} currency={currency} />;
 }
 
 function WeeklyTab({
@@ -400,23 +422,25 @@ function WeeklyTab({
   costData,
   tokensData,
   usage,
+  currency,
 }: {
   metric: DailyMetric;
   costData: Parameters<typeof WeeklyCostChart>[0]["data"];
   tokensData: Parameters<typeof WeeklyTokensChart>[0]["data"];
   usage: RuntimeUsage[];
+  currency: string;
 }) {
   if (metric === "tokens") {
     const totalTokens = tokensData.reduce(
       (s, d) => s + d.input + d.output + d.cacheRead + d.cacheWrite,
       0,
     );
-    if (totalTokens === 0) return <EmptyChartState usage={usage} />;
+    if (totalTokens === 0) return <EmptyChartState usage={usage} currency={currency} />;
     return <WeeklyTokensChart data={tokensData} />;
   }
   const totalCost = costData.reduce((s, d) => s + d.total, 0);
-  if (totalCost === 0) return <EmptyChartState usage={usage} />;
-  return <WeeklyCostChart data={costData} />;
+  if (totalCost === 0) return <EmptyChartState usage={usage} currency={currency} />;
+  return <WeeklyCostChart data={costData} currency={currency} />;
 }
 
 // EmptyChartState — drop-in replacement for "the chart would render empty".
@@ -426,7 +450,13 @@ function WeeklyTab({
 //      reported by the daemon isn't in our pricing table. List the offenders
 //      so a developer can update MODEL_PRICING in one go.
 
-function EmptyChartState({ usage }: { usage: RuntimeUsage[] }) {
+function EmptyChartState({
+  usage,
+  currency,
+}: {
+  usage: RuntimeUsage[];
+  currency: string;
+}) {
   const { t } = useT("runtimes");
   const hasTokens = usage.some(
     (u) =>
@@ -458,7 +488,7 @@ function EmptyChartState({ usage }: { usage: RuntimeUsage[] }) {
         </>
       ) : (
         <p className="text-caption text-muted-foreground">
-          {t(($) => $.usage.empty_zero_cost)}
+          {t(($) => $.usage.empty_zero_cost, { currency })}
         </p>
       )}
     </div>
@@ -572,11 +602,13 @@ function CostByBlock({
   days,
   usage,
   tz,
+  currency,
 }: {
   runtimeId: string;
   days: number;
   usage: RuntimeUsage[];
   tz: string;
+  currency: string;
 }) {
   const { t } = useT("runtimes");
   const [tab, setTab] = useState<"agent" | "model">("agent");
@@ -635,6 +667,7 @@ function CostByBlock({
         {tab === "agent" && (
           <CostByList
             rows={byAgent}
+            currency={currency}
             renderKey={(key) => {
               const agent = agents.find((a) => a.id === key);
               return (
@@ -651,6 +684,7 @@ function CostByBlock({
         {tab === "model" && (
           <CostByList
             rows={byModel}
+            currency={currency}
             renderKey={(key) => (
               <span className="block truncate font-mono text-caption text-foreground">
                 {key}
@@ -670,10 +704,12 @@ function CostByList({
   rows,
   renderKey,
   emptyHint,
+  currency,
 }: {
   rows: CostByKey[];
   renderKey: (key: string) => React.ReactNode;
   emptyHint?: string;
+  currency: string;
 }) {
   const { t } = useT("runtimes");
   if (rows.length === 0) {
@@ -704,7 +740,7 @@ function CostByList({
               {formatTokens(row.tokens)}
             </div>
             <div className="text-right text-body font-medium tabular-nums">
-              ${row.cost.toFixed(2)}
+              {formatCurrency(row.cost, currency)}
             </div>
           </div>
         );
