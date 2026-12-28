@@ -24,6 +24,7 @@ const CHUNK_RELOAD_KEY = "multica:chunk-reload-at";
 const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
 const CHUNK_ERROR_PATTERN =
   /ChunkLoadError|Failed to load chunk|Loading chunk [\w-]+ failed|Loading CSS chunk|Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed/i;
+const CHUNK_URL_PATTERN = /https?:\/\/[^\s)"']+\.(?:js|css)(?:\?[^\s)"']*)?/gi;
 
 export function isChunkLoadError(error: unknown): boolean {
   if (error && typeof error === "object") {
@@ -74,7 +75,41 @@ function reportClientError(error: Error & { digest?: string }) {
   }
 }
 
-function tryReloadOnce() {
+function extractChunkUrls(error: unknown): string[] {
+  const text = [
+    error && typeof error === "object"
+      ? `${(error as { message?: unknown }).message ?? ""}\n${(error as { stack?: unknown }).stack ?? ""}`
+      : String(error ?? ""),
+  ].join("\n");
+  const urls = new Set<string>();
+  for (const match of text.matchAll(CHUNK_URL_PATTERN)) urls.add(match[0]);
+  return Array.from(urls);
+}
+
+let chunkRecoveryInFlight = false;
+
+// After a service restart or frontend rebuild, a normal reload can reuse a
+// stale cached response for an old chunk URL. Re-fetch each failed chunk with
+// cache: "reload" so the HTTP cache is refreshed, then reload the document.
+async function recoverFromChunkError(error: unknown) {
+  if (typeof window === "undefined" || chunkRecoveryInFlight) return;
+  chunkRecoveryInFlight = true;
+  try {
+    const urls = extractChunkUrls(error);
+    if (urls.length > 0) {
+      await Promise.allSettled(
+        urls.map((url) => fetch(url, { cache: "reload", credentials: "omit" })),
+      );
+    }
+  } catch {
+    // Best-effort cache refresh; still reload the document below.
+  } finally {
+    chunkRecoveryInFlight = false;
+  }
+  window.location.reload();
+}
+
+function tryReloadOnce(error?: unknown) {
   try {
     const lastReload = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) ?? "0");
     if (
@@ -88,7 +123,7 @@ function tryReloadOnce() {
   } catch {
     return;
   }
-  window.location.reload();
+  void recoverFromChunkError(error);
 }
 
 export default function GlobalError({
@@ -105,7 +140,7 @@ export default function GlobalError({
     captureException(error, { source: "global-error", digest: error.digest });
     reportClientError(error);
     setLocale(resolveEmergencyLocale());
-    if (isChunkLoadError(error)) tryReloadOnce();
+    if (isChunkLoadError(error)) tryReloadOnce(error);
   }, [error]);
 
   return (
@@ -129,7 +164,7 @@ export default function GlobalError({
             type="button"
             onClick={() => {
               if (isChunkLoadError(error)) {
-                window.location.reload();
+                void recoverFromChunkError(error);
                 return;
               }
               reset();
