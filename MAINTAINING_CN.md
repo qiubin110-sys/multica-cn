@@ -24,7 +24,7 @@
   - 自动归集最近 24 小时的 Issue 和评论，更新 `[反馈归集] Multica CN 每日待处理`，并给无标签 Issue 补 `needs-triage`。
   - 上游贡献板块只初筛 `open` 且他人最新回复晚于我们最新回复的 Issue / PR，只列编号和完整原标题，不展示英文原文；每日 20:05 本地维护任务用中文写明“中文说明”和“需要你做什么”，并剔除仅通知、已解决、无需回复项。
 - **CN Weekly Maintenance**（`.github/workflows/cn-weekly-maintenance.yml`）
-  - 每周一 19:37（Asia/Shanghai）运行。
+  - 每周六 19:37（Asia/Shanghai）运行。
   - 创建 `[每周维护] 上游同步与反馈处理 (YYYY-MM-DD)` 任务 Issue，列出上游新提交和待处理反馈。
 
 自动化只负责检测、归集和建任务，**不会自动合并上游、自动改代码或自动发版**。
@@ -121,7 +121,7 @@ pwsh -File scripts\windows-release-assets.ps1 -Tag v0.18.0-cn.2 -SkipInstall -Up
 ## 发布节奏
 
 - 版本号建议：`vX.Y.Z-cn.N`，例如 `v0.17.4-cn.1`，每次 CN 修复递增 `N`。
-- 发布节拍：官方实际 Release 集中在工作日北京时间 17:00–18:30；CN 自动维护定在每日 19:17、每周一 19:37，贴合官方发布后约 1 小时。
+- 发布节拍：官方实际 Release 集中在工作日北京时间 17:00–18:30；CN 自动维护定在每日 19:17、每周六 19:37，周末进行上游同步与维护。
 - 发布前必须 CN CI 通过，并在 release notes 中写清：
   - 基于哪个上游版本/提交
   - 本版本 CN 改动
