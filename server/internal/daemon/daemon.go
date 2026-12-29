@@ -7707,6 +7707,34 @@ func withoutWorktreePreserved(err error) error {
 	return errors.Join(rest...)
 }
 
+// localPathLockOwnerForTask extracts the path-free display metadata the locker
+// keeps for wait reasons and diagnostics.
+func localPathLockOwnerForTask(task Task) LocalPathLockOwner {
+	owner := LocalPathLockOwner{
+		TaskID:          task.ID,
+		IssueIdentifier: task.IssueIdentifier,
+	}
+	if task.Agent != nil {
+		owner.AgentName = task.Agent.Name
+	}
+	return owner
+}
+
+// localDirectoryWaitReason builds the human-readable wait hint shown by the
+// UI. It deliberately carries the directory display name and holder identity,
+// never the absolute filesystem path.
+func localDirectoryWaitReason(displayName string, info LocalPathLockWaitInfo) string {
+	reason := strings.TrimSpace(displayName)
+	holder := info.Holder.Label()
+	if holder == "" {
+		return reason
+	}
+	if reason == "" {
+		return holder
+	}
+	return reason + " · " + holder
+}
+
 // acquireLocalDirectoryLockIfNeeded inspects the task's project resources for
 // a local_directory pinned to this daemon, validates the path, and takes the
 // path mutex. Returns a release callback (nil when no local_directory
@@ -7824,6 +7852,7 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 		cancelledByPoll  <-chan struct{}
 		stopPrepareLease func()
 		waitCounted      bool
+		lockWaitStarted  time.Time
 	)
 	defer func() {
 		if waitCounted {
@@ -7837,7 +7866,8 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 		}
 	}()
 
-	onWait := func(holder string) {
+	owner := localPathLockOwnerForTask(task)
+	onWait := func(info LocalPathLockWaitInfo) {
 		// Retrying the path after capacity becomes available can contend again.
 		// Keep one wait lifecycle while returning the slot on every conflict.
 		if waitCounted {
@@ -7847,21 +7877,19 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 		d.resourceWaitTasks.Add(1)
 		d.setActiveTaskPhase(task.ID, healthTaskPhaseWaitingDir)
 		waitCounted = true
+		lockWaitStarted = time.Now()
 		slot.release()
 		// Rendered to the user, so it names the directory rather than its path
 		// (see localDirectoryAssignment.DisplayName). The absolute path stays in
 		// the daemon's own logs, which is where an operator debugging a wedged
 		// lock looks for it.
-		reason := assignment.DisplayName()
-		if holder != "" {
-			// Known rough edge: this clause is English and the client renders it
-			// inside a localized "Waiting for {reason}" label, so a zh/ja/ko user
-			// sees mixed script. Fixing it properly means sending the directory
-			// and the holder as separate fields and localizing the join on the
-			// client — worth doing if this hint grows, not for one parenthetical.
-			reason = fmt.Sprintf("%s (held by task %s)", reason, shortID(holder))
-		}
-		taskLog.Info("local_directory: waiting on path mutex", "holder", holder)
+		reason := localDirectoryWaitReason(assignment.DisplayName(), info)
+		taskLog.Info("local_directory: waiting on path mutex",
+			"holder", info.Holder.Label(),
+			"holder_task_id", info.Holder.TaskID,
+			"queue_position", info.Position,
+			"queue_len", info.QueueLen,
+		)
 		if waitErr := d.client.MarkTaskWaitingLocalDirectory(ctx, task.ID, reason); waitErr != nil {
 			// Non-fatal: even if the server-side flag fails to update,
 			// we still want to block on the lock and proceed when free.
@@ -7888,7 +7916,7 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 		})
 	}
 	for {
-		release, err = d.localPathLocks.Acquire(waitCtx, assignment.RealPath, task.ID, onWait)
+		release, err = d.localPathLocks.AcquireWithOwner(waitCtx, assignment.RealPath, owner, onWait)
 		if err != nil {
 			break
 		}
@@ -7962,7 +7990,21 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 			return nil, true
 		}
 	}
-	taskLog.Info("local_directory: lock acquired")
+	if !lockWaitStarted.IsZero() {
+		taskLog.Info("local_directory: lock acquired",
+			"wait_duration_ms", time.Since(lockWaitStarted).Milliseconds(),
+		)
+	} else {
+		taskLog.Info("local_directory: lock acquired")
+	}
+	heldAt := time.Now()
+	unlockPath := release
+	release = func() {
+		unlockPath()
+		taskLog.Info("local_directory: path mutex released",
+			"hold_duration_ms", time.Since(heldAt).Milliseconds(),
+		)
+	}
 	return release, false
 }
 
@@ -10687,17 +10729,19 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 				// and race on server-side cancellation.
 				slotLease := taskSlotLeaseFromContext(ctx)
 				var (
-					waitCounted   bool
-					stopWaitLease func()
-					release       func()
-					lockErr       error
+					waitCounted     bool
+					stopWaitLease   func()
+					release         func()
+					lockErr         error
+					lockWaitStarted time.Time
 				)
 				defer func() {
 					if stopWaitLease != nil {
 						stopWaitLease()
 					}
 				}()
-				onWait := func(holder string) {
+				owner := localPathLockOwnerForTask(task)
+				onWait := func(info LocalPathLockWaitInfo) {
 					// Retrying the path after capacity becomes available can
 					// contend again. Keep one wait lifecycle while returning the
 					// slot on every conflict.
@@ -10717,15 +10761,17 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 					d.resourceWaitTasks.Add(1)
 					d.setActiveTaskPhase(task.ID, healthTaskPhaseWaitingDir)
 					waitCounted = true
+					lockWaitStarted = time.Now()
 					if slotLease != nil {
 						slotLease.release()
 					}
-					reason := fmt.Sprintf("local_directory %s", localAssignment.AbsPath)
-					if holder != "" {
-						reason = fmt.Sprintf("%s (held by task %s)", reason, shortID(holder))
-					}
+					reason := localDirectoryWaitReason(localAssignment.DisplayName(), info)
 					taskLog.Info("local_directory: worktree snapshot waiting for holder",
-						"holder", holder)
+						"holder", info.Holder.Label(),
+						"holder_task_id", info.Holder.TaskID,
+						"queue_position", info.Position,
+						"queue_len", info.QueueLen,
+					)
 					if waitErr := d.client.MarkTaskWaitingLocalDirectory(ctx, task.ID, reason); waitErr != nil {
 						// Non-fatal: the wait still happens, the UI just won't
 						// show the explicit "waiting" badge.
@@ -10733,7 +10779,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 					}
 				}
 				for {
-					release, lockErr = d.localPathLocks.Acquire(ctx, localAssignment.RealPath, task.ID, onWait)
+					release, lockErr = d.localPathLocks.AcquireWithOwner(ctx, localAssignment.RealPath, owner, onWait)
 					if lockErr != nil {
 						break
 					}
@@ -10762,6 +10808,11 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 				if waitCounted {
 					d.resourceWaitTasks.Add(-1)
 					d.setActiveTaskPhase(task.ID, healthTaskPhaseRunning)
+				}
+				if lockErr == nil && !lockWaitStarted.IsZero() {
+					taskLog.Info("local_directory: worktree snapshot lock acquired",
+						"wait_duration_ms", time.Since(lockWaitStarted).Milliseconds(),
+					)
 				}
 				if lockErr != nil {
 					if stopWaitLease != nil {

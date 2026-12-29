@@ -69,6 +69,10 @@ type HealthResponse struct {
 	ActiveTaskCount       int64 `json:"active_task_count"`
 	RunningTaskCount      int64 `json:"running_task_count"`
 	ResourceWaitTaskCount int64 `json:"resource_wait_task_count"`
+	// LocalPathLocks is a path-free snapshot of held/contended local-directory
+	// locks (holder identity, waiter count, oldest wait). It never contains the
+	// filesystem path or directory display name, so /health stays safe to share.
+	LocalPathLocks []LocalPathLockSnapshot `json:"local_path_locks,omitempty"`
 	// Repo maintenance stays a liveness-safe background activity, so health
 	// remains HTTP 200/running. These additive counters explain degraded repo
 	// checkout capacity to operators without exposing local cache paths.
@@ -690,6 +694,9 @@ func (d *Daemon) healthHandler(startedAt time.Time) http.HandlerFunc {
 			Workspaces:          wsList,
 			ActiveTasks:         activeSummaries,
 			RecentTasks:         recentSummaries,
+		}
+		if d.localPathLocks != nil {
+			resp.LocalPathLocks = d.localPathLocks.Snapshot()
 		}
 		if d.environments == nil || d.environments.initialized.Load() {
 			active := d.environments.hasActive()

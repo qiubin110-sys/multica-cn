@@ -516,6 +516,222 @@ func TestLocalPathLockerCtxCancel(t *testing.T) {
 	}
 }
 
+func TestLocalPathLockerFIFOOrder(t *testing.T) {
+	t.Parallel()
+
+	locker := NewLocalPathLocker()
+	const path = "/fifo/path"
+
+	releaseA, err := locker.Acquire(context.Background(), path, "task-a", nil)
+	if err != nil {
+		t.Fatalf("acquire A: %v", err)
+	}
+	defer releaseA()
+
+	type result struct {
+		release func()
+		err     error
+	}
+	start := func(id string, waitCh chan<- LocalPathLockWaitInfo) <-chan result {
+		done := make(chan result, 1)
+		go func() {
+			rel, err := locker.AcquireWithOwner(context.Background(), path, LocalPathLockOwner{TaskID: id}, func(info LocalPathLockWaitInfo) {
+				waitCh <- info
+			})
+			done <- result{release: rel, err: err}
+		}()
+		return done
+	}
+	waitFor := func(ch <-chan result, wantHolder string) func() {
+		t.Helper()
+		select {
+		case got := <-ch:
+			if got.err != nil {
+				t.Fatalf("acquire %s: %v", wantHolder, got.err)
+			}
+			if holder := locker.Holder(path); holder != wantHolder {
+				t.Fatalf("holder = %q, want %q", holder, wantHolder)
+			}
+			return got.release
+		case <-time.After(2 * time.Second):
+			t.Fatalf("waiter %s never acquired", wantHolder)
+			return nil
+		}
+	}
+
+	waits := make(chan LocalPathLockWaitInfo, 3)
+	resB := start("task-b", waits)
+	if info := <-waits; info.Position != 1 || info.QueueLen != 1 || info.Holder.TaskID != "task-a" {
+		t.Fatalf("B wait info = %+v, want position 1 len 1 holder task-a", info)
+	}
+	resC := start("task-c", waits)
+	if info := <-waits; info.Position != 2 || info.QueueLen != 2 {
+		t.Fatalf("C wait info = %+v, want position 2 len 2", info)
+	}
+	resD := start("task-d", waits)
+	if info := <-waits; info.Position != 3 || info.QueueLen != 3 {
+		t.Fatalf("D wait info = %+v, want position 3 len 3", info)
+	}
+
+	releaseA()
+	relB := waitFor(resB, "task-b")
+	select {
+	case got := <-resC:
+		_ = got
+		t.Fatal("C acquired before B released — FIFO order broken")
+	default:
+	}
+	relB()
+	relC := waitFor(resC, "task-c")
+	relC()
+	relD := waitFor(resD, "task-d")
+	relD()
+	if holder := locker.Holder(path); holder != "" {
+		t.Fatalf("holder after all released = %q, want empty", holder)
+	}
+}
+
+func TestLocalPathLockerCancelRemovesQueuedWaiter(t *testing.T) {
+	t.Parallel()
+
+	locker := NewLocalPathLocker()
+	const path = "/cancel-queue/path"
+	releaseA, err := locker.Acquire(context.Background(), path, "task-a", nil)
+	if err != nil {
+		t.Fatalf("acquire A: %v", err)
+	}
+
+	ctxB, cancelB := context.WithCancel(context.Background())
+	defer cancelB()
+	waiterBQueued := make(chan struct{}, 1)
+	doneB := make(chan error, 1)
+	go func() {
+		rel, err := locker.Acquire(ctxB, path, "task-b", func(string) {
+			select {
+			case waiterBQueued <- struct{}{}:
+			default:
+			}
+		})
+		if rel != nil {
+			rel()
+		}
+		doneB <- err
+	}()
+	select {
+	case <-waiterBQueued:
+	case <-time.After(time.Second):
+		t.Fatal("B never queued")
+	}
+
+	waiterCQueued := make(chan struct{}, 1)
+	doneC := make(chan func(), 1)
+	go func() {
+		rel, err := locker.Acquire(context.Background(), path, "task-c", func(string) {
+			select {
+			case waiterCQueued <- struct{}{}:
+			default:
+			}
+		})
+		if err != nil {
+			t.Errorf("acquire C: %v", err)
+			return
+		}
+		doneC <- rel
+	}()
+	select {
+	case <-waiterCQueued:
+	case <-time.After(time.Second):
+		t.Fatal("C never queued")
+	}
+
+	cancelB()
+	select {
+	case err := <-doneB:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("B err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("B did not return after cancellation")
+	}
+	snaps := locker.Snapshot()
+	if len(snaps) != 1 || snaps[0].WaiterCount != 1 || snaps[0].HolderTaskID != "task-a" {
+		t.Fatalf("snapshot after B cancel = %+v, want A holder with 1 waiter", snaps)
+	}
+
+	releaseA()
+	select {
+	case relC := <-doneC:
+		if got := locker.Holder(path); got != "task-c" {
+			t.Fatalf("holder = %q, want task-c", got)
+		}
+		relC()
+	case <-time.After(time.Second):
+		t.Fatal("C did not receive handoff after A released")
+	}
+	if snaps := locker.Snapshot(); len(snaps) != 0 {
+		t.Fatalf("snapshot after all released = %+v, want empty", snaps)
+	}
+}
+
+func TestLocalPathLockerOwnerMetadataAndWaitReason(t *testing.T) {
+	t.Parallel()
+
+	locker := NewLocalPathLocker()
+	const path = "/metadata/path"
+	holder := LocalPathLockOwner{TaskID: "task-holder", AgentName: "豆包", IssueIdentifier: "MUL-101"}
+	releaseHolder, err := locker.AcquireWithOwner(context.Background(), path, holder, nil)
+	if err != nil {
+		t.Fatalf("acquire holder: %v", err)
+	}
+	defer releaseHolder()
+
+	var gotInfo LocalPathLockWaitInfo
+	queued := make(chan struct{}, 1)
+	done := make(chan func(), 1)
+	go func() {
+		rel, err := locker.AcquireWithOwner(context.Background(), path, LocalPathLockOwner{TaskID: "task-next"}, func(info LocalPathLockWaitInfo) {
+			gotInfo = info
+			queued <- struct{}{}
+		})
+		if err != nil {
+			t.Errorf("acquire next: %v", err)
+			return
+		}
+		done <- rel
+	}()
+	select {
+	case <-queued:
+	case <-time.After(time.Second):
+		t.Fatal("next waiter never queued")
+	}
+
+	if gotInfo.Holder.TaskID != "task-holder" || gotInfo.Holder.Label() != "豆包 · MUL-101" {
+		t.Fatalf("wait info holder = %+v, label = %q", gotInfo.Holder, gotInfo.Holder.Label())
+	}
+	if reason := localDirectoryWaitReason("多AI协作平台", gotInfo); reason != "多AI协作平台 · 豆包 · MUL-101" {
+		t.Fatalf("wait reason = %q", reason)
+	}
+	if strings.Contains(localDirectoryWaitReason("多AI协作平台", gotInfo), "/metadata/path") {
+		t.Fatal("wait reason leaked absolute path")
+	}
+	snaps := locker.Snapshot()
+	if len(snaps) != 1 {
+		t.Fatalf("snapshots = %+v, want 1", snaps)
+	}
+	if snaps[0].HolderTaskID != "task-holder" || snaps[0].HolderAgentName != "豆包" ||
+		snaps[0].HolderIssueIdentifier != "MUL-101" || snaps[0].HolderLabel != "豆包 · MUL-101" ||
+		snaps[0].WaiterCount != 1 {
+		t.Fatalf("snapshot = %+v", snaps[0])
+	}
+	releaseHolder()
+	select {
+	case rel := <-done:
+		rel()
+	case <-time.After(time.Second):
+		t.Fatal("next waiter never acquired after holder release")
+	}
+}
+
 func TestLocalPathLockerRejectsCancelledAcquireOnFreePath(t *testing.T) {
 	locker := NewLocalPathLocker()
 	path := t.TempDir()

@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // localDirectoryResourceType is the project_resource discriminator the daemon
@@ -493,21 +495,78 @@ func checkDirReadWrite(dir string) error {
 // daemon writes at task-prepare time can race with a sibling task on the
 // same path.
 //
-// Implementation: per-key sync.Mutex inside a map guarded by mu. When a
-// task can't take the lock immediately, the waiter blocks on the per-key
-// Mutex itself — that gives FIFO-ish behaviour from the Go scheduler
-// (sufficient for our load; the issue body asks for a wait queue, not a
-// strict-priority queue). Holder bookkeeping (current holder task id) is
-// surfaced via Holder so callers can build a UI-friendly wait_reason.
+// Each path has an explicit FIFO waiter queue. Releasing a lock hands ownership
+// straight to the head waiter instead of unlocking a sync.Mutex for the Go
+// scheduler to arbitrate. Cancelling a waiter removes it from the queue under
+// the locker mutex, so a timed-out task can never leave behind a "phantom"
+// goroutine that briefly acquires the lock later. Ownership metadata (task,
+// agent, issue) is kept for user-facing wait reasons and /health diagnostics
+// without exposing the filesystem path.
 type LocalPathLocker struct {
 	mu    sync.Mutex
 	locks map[string]*pathLockEntry
 }
 
+// LocalPathLockOwner identifies the task currently waiting for or holding a
+// local-directory lock. AgentName and IssueIdentifier are optional display
+// hints; TaskID is required.
+type LocalPathLockOwner struct {
+	TaskID          string
+	AgentName       string
+	IssueIdentifier string
+}
+
+// Label returns a short, path-free label suitable for wait reasons and logs.
+// Prefer the agent + issue pair; fall back to the shortened task id when older
+// callers/tests don't provide metadata.
+func (o LocalPathLockOwner) Label() string {
+	agent := strings.TrimSpace(o.AgentName)
+	issue := strings.TrimSpace(o.IssueIdentifier)
+	switch {
+	case agent != "" && issue != "":
+		return agent + " · " + issue
+	case issue != "":
+		return issue
+	case agent != "":
+		return agent
+	case strings.TrimSpace(o.TaskID) != "":
+		return shortID(o.TaskID)
+	default:
+		return ""
+	}
+}
+
+// LocalPathLockWaitInfo describes the queue state a waiter joins. Position is
+// one-based (1 means next in line); QueueLen includes this waiter.
+type LocalPathLockWaitInfo struct {
+	Holder   LocalPathLockOwner
+	Position int
+	QueueLen int
+}
+
+// LocalPathLockSnapshot is a path-free, point-in-time diagnostic view of one
+// contended path lock. Used by /health; callers must never include realPath.
+type LocalPathLockSnapshot struct {
+	HolderTaskID          string `json:"holder_task_id,omitempty"`
+	HolderAgentName       string `json:"holder_agent_name,omitempty"`
+	HolderIssueIdentifier string `json:"holder_issue_identifier,omitempty"`
+	HolderLabel           string `json:"holder_label,omitempty"`
+	HoldAgeMs             int64  `json:"hold_age_ms,omitempty"`
+	WaiterCount           int    `json:"waiter_count"`
+	OldestWaitMs          int64  `json:"oldest_wait_ms,omitempty"`
+}
+
 type pathLockEntry struct {
-	mu       sync.Mutex // serialises holders for this key
-	mu2      sync.Mutex // guards holderID under contention
-	holderID string     // current owner, for UI hints; empty when free
+	holder      *LocalPathLockOwner
+	holderSince time.Time
+	waiters     []*pathLockWaiter
+}
+
+type pathLockWaiter struct {
+	owner      LocalPathLockOwner
+	enqueuedAt time.Time
+	granted    chan struct{}
+	grantedTo  bool // guarded by LocalPathLocker.mu
 }
 
 // NewLocalPathLocker returns an empty locker. Safe for concurrent use.
@@ -517,18 +576,62 @@ func NewLocalPathLocker() *LocalPathLocker {
 
 // Holder returns the task id currently holding the lock for realPath, or
 // "" if no task holds it. Used to populate the wait_reason hint the daemon
-// posts to the server when it parks a task — the UI then shows "waiting for
-// <path> (held by task <short id>)".
+// posts to the server when it parks a task.
 func (l *LocalPathLocker) Holder(realPath string) string {
 	l.mu.Lock()
+	defer l.mu.Unlock()
 	entry, ok := l.locks[realPath]
-	l.mu.Unlock()
-	if !ok {
+	if !ok || entry.holder == nil {
 		return ""
 	}
-	entry.mu2.Lock()
-	defer entry.mu2.Unlock()
-	return entry.holderID
+	return entry.holder.TaskID
+}
+
+// Snapshot returns path-free diagnostics for every held or contended lock.
+// Entries are sorted for stable /health output.
+func (l *LocalPathLocker) Snapshot() []LocalPathLockSnapshot {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	out := make([]LocalPathLockSnapshot, 0, len(l.locks))
+	for _, entry := range l.locks {
+		if entry.holder == nil && len(entry.waiters) == 0 {
+			continue
+		}
+		snap := LocalPathLockSnapshot{WaiterCount: len(entry.waiters)}
+		if entry.holder != nil {
+			snap.HolderTaskID = entry.holder.TaskID
+			snap.HolderAgentName = entry.holder.AgentName
+			snap.HolderIssueIdentifier = entry.holder.IssueIdentifier
+			snap.HolderLabel = entry.holder.Label()
+			if !entry.holderSince.IsZero() {
+				if ms := now.Sub(entry.holderSince).Milliseconds(); ms > 0 {
+					snap.HoldAgeMs = ms
+				}
+			}
+		}
+		if len(entry.waiters) > 0 {
+			oldest := entry.waiters[0].enqueuedAt
+			for _, waiter := range entry.waiters[1:] {
+				if waiter.enqueuedAt.Before(oldest) {
+					oldest = waiter.enqueuedAt
+				}
+			}
+			if !oldest.IsZero() {
+				if ms := now.Sub(oldest).Milliseconds(); ms > 0 {
+					snap.OldestWaitMs = ms
+				}
+			}
+		}
+		out = append(out, snap)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].HolderTaskID != out[j].HolderTaskID {
+			return out[i].HolderTaskID < out[j].HolderTaskID
+		}
+		return out[i].OldestWaitMs > out[j].OldestWaitMs
+	})
+	return out
 }
 
 // Acquire takes the lock for realPath on behalf of taskID. If the lock is
@@ -543,10 +646,23 @@ func (l *LocalPathLocker) Holder(realPath string) string {
 // Acquire returns ctx.Err() without transferring ownership if cancellation
 // is observed before granting the lock, including on the uncontended path.
 func (l *LocalPathLocker) Acquire(ctx context.Context, realPath, taskID string, onWait func(holder string)) (func(), error) {
+	var waitCallback func(LocalPathLockWaitInfo)
+	if onWait != nil {
+		waitCallback = func(info LocalPathLockWaitInfo) {
+			onWait(info.Holder.TaskID)
+		}
+	}
+	return l.AcquireWithOwner(ctx, realPath, LocalPathLockOwner{TaskID: taskID}, waitCallback)
+}
+
+// AcquireWithOwner is Acquire with optional task/agent/issue metadata so wait
+// notifications and queue diagnostics can name the holder without exposing the
+// contended path. Existing callers can keep using Acquire.
+func (l *LocalPathLocker) AcquireWithOwner(ctx context.Context, realPath string, owner LocalPathLockOwner, onWait func(LocalPathLockWaitInfo)) (func(), error) {
 	if realPath == "" {
 		return nil, errors.New("local_directory: realpath required for lock")
 	}
-	if taskID == "" {
+	if strings.TrimSpace(owner.TaskID) == "" {
 		return nil, errors.New("local_directory: taskID required for lock")
 	}
 	if err := ctx.Err(); err != nil {
@@ -554,80 +670,122 @@ func (l *LocalPathLocker) Acquire(ctx context.Context, realPath, taskID string, 
 	}
 
 	l.mu.Lock()
+	if l.locks == nil {
+		l.locks = make(map[string]*pathLockEntry)
+	}
 	entry, ok := l.locks[realPath]
 	if !ok {
 		entry = &pathLockEntry{}
 		l.locks[realPath] = entry
 	}
-	l.mu.Unlock()
-
-	adopt := func() (func(), error) {
-		// Both the lock and cancellation can become ready during a handoff.
+	// Fast path only when nobody holds the lock AND nobody is queued ahead of
+	// us. Skipping the queue when it is non-empty would let a fresh caller barge
+	// past earlier waiters.
+	if entry.holder == nil && len(entry.waiters) == 0 {
 		if err := ctx.Err(); err != nil {
-			entry.mu.Unlock()
+			delete(l.locks, realPath)
+			l.mu.Unlock()
 			return nil, err
 		}
-		entry.mu2.Lock()
-		entry.holderID = taskID
-		entry.mu2.Unlock()
-		return l.releaser(realPath, entry), nil
-	}
-	// Try the fast path first — no allocation, no waiter goroutine.
-	if entry.mu.TryLock() {
-		return adopt()
+		holder := owner
+		entry.holder = &holder
+		entry.holderSince = time.Now()
+		l.mu.Unlock()
+		return l.releaser(realPath, entry, owner), nil
 	}
 
-	// Slow path: somebody else holds the lock. Fire onWait once with the
-	// current holder so the daemon can stamp the server-side wait state,
-	// then block until either we win the lock or ctx is cancelled.
+	waiter := &pathLockWaiter{
+		owner:      owner,
+		enqueuedAt: time.Now(),
+		granted:    make(chan struct{}),
+	}
+	entry.waiters = append(entry.waiters, waiter)
+	var waitInfo LocalPathLockWaitInfo
+	if entry.holder != nil {
+		waitInfo.Holder = *entry.holder
+	}
+	waitInfo.Position = len(entry.waiters)
+	waitInfo.QueueLen = len(entry.waiters)
+	l.mu.Unlock()
+
 	if onWait != nil {
-		entry.mu2.Lock()
-		holder := entry.holderID
-		entry.mu2.Unlock()
-		onWait(holder)
+		onWait(waitInfo)
 	}
-
-	acquired := make(chan struct{})
-	go func() {
-		entry.mu.Lock()
-		close(acquired)
-	}()
 
 	select {
-	case <-acquired:
-		return adopt()
+	case <-waiter.granted:
+		// Ownership was transferred directly to us. If cancellation landed at
+		// the same moment, hand the lock straight to the next waiter rather than
+		// returning a release the caller will never see.
+		if err := ctx.Err(); err != nil {
+			l.mu.Lock()
+			l.releaseLocked(realPath, entry, owner)
+			l.mu.Unlock()
+			return nil, err
+		}
+		return l.releaser(realPath, entry, owner), nil
 	case <-ctx.Done():
-		// We lost the wait — the goroutine above will still complete and
-		// take the lock. Spin off a clean-up goroutine that releases it
-		// the moment the acquire returns so a future caller isn't stuck
-		// behind a phantom holder. The bookkeeping is best-effort: no
-		// holder id is set, since this task never owned the lock.
-		go func() {
-			<-acquired
-			entry.mu.Unlock()
-		}()
+		l.mu.Lock()
+		if waiter.grantedTo {
+			// Release already handed ownership to this waiter; recycle it for the
+			// next queued task because this caller is bailing out on ctx.Err().
+			l.releaseLocked(realPath, entry, owner)
+			l.mu.Unlock()
+			return nil, ctx.Err()
+		}
+		for i, queued := range entry.waiters {
+			if queued == waiter {
+				entry.waiters = append(entry.waiters[:i], entry.waiters[i+1:]...)
+				break
+			}
+		}
+		if entry.holder == nil && len(entry.waiters) == 0 {
+			delete(l.locks, realPath)
+		}
+		l.mu.Unlock()
 		return nil, ctx.Err()
 	}
+}
+
+// releaseLocked hands ownership to the next waiter (or frees the entry).
+// Caller must hold l.mu.
+func (l *LocalPathLocker) releaseLocked(realPath string, entry *pathLockEntry, owner LocalPathLockOwner) {
+	if entry.holder == nil || entry.holder.TaskID != owner.TaskID {
+		return
+	}
+	entry.holder = nil
+	entry.holderSince = time.Time{}
+	for len(entry.waiters) > 0 {
+		next := entry.waiters[0]
+		entry.waiters = entry.waiters[1:]
+		// Waiters are removed from the queue immediately on cancellation, so the
+		// head is always live. Keep the guard nonetheless for defensive safety.
+		select {
+		case <-next.granted:
+			continue
+		default:
+		}
+		holder := next.owner
+		entry.holder = &holder
+		entry.holderSince = time.Now()
+		next.grantedTo = true
+		close(next.granted)
+		return
+	}
+	// Keep no stale entry once the path is idle and unqueued.
+	delete(l.locks, realPath)
 }
 
 // releaser returns the unlock callback. Idempotent via a once flag so a
 // deferred release is safe even when the caller has already explicitly
 // released after task completion.
-func (l *LocalPathLocker) releaser(realPath string, entry *pathLockEntry) func() {
+func (l *LocalPathLocker) releaser(realPath string, entry *pathLockEntry, owner LocalPathLockOwner) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			entry.mu2.Lock()
-			entry.holderID = ""
-			entry.mu2.Unlock()
-			entry.mu.Unlock()
-			// We deliberately keep the entry in the map even when nothing
-			// is queued. The cost is one *pathLockEntry per distinct path
-			// the daemon has ever served, which is bounded by the number
-			// of local_directory project resources a workspace has — tiny
-			// in practice. Pruning would race with a sibling caller that
-			// just looked up the same entry and is about to TryLock.
-			_ = realPath
+			l.mu.Lock()
+			l.releaseLocked(realPath, entry, owner)
+			l.mu.Unlock()
 		})
 	}
 }
