@@ -55,6 +55,10 @@ type localDirectoryAssignment struct {
 	// SharedIssue is true when this assignment is the daemon-managed durable
 	// workspace shared by every collaborator on one issue.
 	SharedIssue bool
+	// LeaderWorkspace is true when this assignment is the per-issue durable
+	// coordination workspace for squad leaders, isolated from the workers'
+	// shared workspace so leader turns never queue behind worker path locks.
+	LeaderWorkspace bool
 }
 
 // UsesWorktree reports whether this assignment runs each task in its own git
@@ -139,9 +143,11 @@ func localDirectoryAssignmentForTask(task Task, daemonID string) (*localDirector
 //  1. A project-level local_directory resource pinned to this daemon (the
 //     project's shared workspace). Squad leaders and quick-create runs skip
 //     this user-owned directory for the upstream MUL-11485 reasons.
-//  2. For an issue-bound task, the durable per-issue shared workspace under
-//     the daemon's workspaces root, so every agent collaborating on the issue
-//     sees the same files.
+//  2. For an issue-bound worker task, the durable per-issue shared workspace
+//     under the daemon's workspaces root, so every worker collaborating on the
+//     issue sees the same files. Squad-leader tasks get their own durable
+//     per-issue coordination workspace instead, so they never queue behind a
+//     worker holding the shared workspace mutex.
 //  3. For a personal (non-issue, non-doc) chat task, the agent's own durable
 //     workspace.
 func (d *Daemon) localDirectoryAssignmentForTask(task Task) (*localDirectoryAssignment, error) {
@@ -152,6 +158,9 @@ func (d *Daemon) localDirectoryAssignmentForTask(task Task) (*localDirectoryAssi
 		}
 	}
 	if task.IssueID != "" {
+		if task.IsLeaderTask {
+			return leaderIssueAssignmentForTask(task, d.cfg.WorkspacesRoot, d.cfg.DaemonID)
+		}
 		return sharedIssueAssignmentForTask(task, d.cfg.WorkspacesRoot, d.cfg.DaemonID)
 	}
 	return agentHomeAssignmentForTask(task, d.cfg.WorkspacesRoot, d.cfg.DaemonID)

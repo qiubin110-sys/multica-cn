@@ -189,3 +189,40 @@ func TestWorkspaceRolePromptBlocks(t *testing.T) {
 		t.Fatalf("project shared block missing collaboration/skills guidance: %q", project)
 	}
 }
+
+func TestLeaderIssueAssignmentIsSeparateFromWorkerSharedWorkspace(t *testing.T) {
+	root := t.TempDir()
+	d := &Daemon{cfg: Config{WorkspacesRoot: root, DaemonID: "daemon-1"}}
+	worker := Task{WorkspaceID: "ws-1", AgentID: "agent-worker", IssueID: "issue-1", IssueIdentifier: "AIC-12"}
+	leader := Task{WorkspaceID: "ws-1", AgentID: "agent-leader", IssueID: "issue-1", IssueIdentifier: "AIC-12", IsLeaderTask: true}
+
+	leaderAssign, err := d.localDirectoryAssignmentForTask(leader)
+	if err != nil {
+		t.Fatalf("leader assignment: %v", err)
+	}
+	if leaderAssign == nil || !leaderAssign.LeaderWorkspace || leaderAssign.SharedIssue || leaderAssign.AgentHome {
+		t.Fatalf("leader assignment = %+v, want dedicated leader workspace", leaderAssign)
+	}
+	if !strings.HasPrefix(leaderAssign.AbsPath, filepath.Join(root, leaderWorkspacesDirName, "ws-1")) {
+		t.Fatalf("leader workspace path = %q, want under .leader-workspaces", leaderAssign.AbsPath)
+	}
+	if _, err := os.Stat(filepath.Join(leaderAssign.AbsPath, leaderWorkspaceMarkerFile)); err != nil {
+		t.Fatalf("leader workspace marker missing: %v", err)
+	}
+
+	workerAssign, err := d.localDirectoryAssignmentForTask(worker)
+	if err != nil {
+		t.Fatalf("worker assignment: %v", err)
+	}
+	if workerAssign == nil || !workerAssign.SharedIssue || workerAssign.LeaderWorkspace {
+		t.Fatalf("worker assignment = %+v, want shared issue workspace", workerAssign)
+	}
+	if leaderAssign.AbsPath == workerAssign.AbsPath {
+		t.Fatalf("leader and worker must not share one locked path: %q", leaderAssign.AbsPath)
+	}
+	// Same issue's leader workspace is stable across leader runs.
+	again, err := d.localDirectoryAssignmentForTask(leader)
+	if err != nil || again.AbsPath != leaderAssign.AbsPath {
+		t.Fatalf("leader workspace not stable: got (%+v, %v), want %q", again, err, leaderAssign.AbsPath)
+	}
+}

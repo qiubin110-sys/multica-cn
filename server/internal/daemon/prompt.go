@@ -75,6 +75,9 @@ func perTurnContextBlocks(task Task, opts promptOpts) string {
 	var b strings.Builder
 	b.WriteString(buildSharedLocalDirectoryBlock(opts.sharedLocalDirectory))
 	b.WriteString(buildWorkspaceRoleBlock(opts.agentHomeWorkspace, opts.projectLocalDirectory, opts.sharedIssueWorkspace))
+	if opts.leaderWorkspace {
+		b.WriteString(buildLeaderWorkspaceBlock(opts.leaderSharedWorkspace))
+	}
 	b.WriteString(buildWorktreeReplayConflictBlock(opts.worktreeReplayConflicts))
 	b.WriteString(buildWorktreeBranchBlock(opts.worktreeBranch, opts.worktreeBase, opts.worktreeCommitsAllLeftovers))
 	if task.PriorSessionResumeUnavailable {
@@ -248,6 +251,8 @@ type promptOpts struct {
 	agentHomeWorkspace          bool
 	projectLocalDirectory       bool
 	sharedIssueWorkspace        bool
+	leaderWorkspace             bool
+	leaderSharedWorkspace       string
 	skillDirectories            map[string]string
 	omitChatMessage             bool
 	chatSkillRefs               []SlashSkillRef
@@ -302,6 +307,17 @@ func WithProjectLocalDirectory() PromptOption {
 // workspace shared by every agent working on the same issue.
 func WithSharedIssueWorkspace() PromptOption {
 	return func(o *promptOpts) { o.sharedIssueWorkspace = true }
+}
+
+// WithLeaderWorkspace marks a squad-leader turn running in its own durable
+// coordination workspace instead of the workers' shared issue workspace. The
+// leader never queues for the worker workspace mutex; sharedPath tells it where
+// workers' collaborative files live when it needs to read them.
+func WithLeaderWorkspace(sharedPath string) PromptOption {
+	return func(o *promptOpts) {
+		o.leaderWorkspace = true
+		o.leaderSharedWorkspace = strings.TrimSpace(sharedPath)
+	}
 }
 
 // WithWorktreeReplayConflicts names the files whose merge this turn has to
@@ -446,6 +462,19 @@ func buildWorkspaceRoleBlock(agentHome, projectDirectory, sharedIssue bool) stri
 	}
 }
 
+// buildLeaderWorkspaceBlock tells a squad leader that its coordination
+// directory is separate from the workers' shared issue workspace, so it never
+// blocks on (or is blocked by) a worker holding the shared path mutex.
+func buildLeaderWorkspaceBlock(sharedPath string) string {
+	if sharedPath == "" {
+		return "## Leader coordination workspace\n\n" +
+			"This run uses a dedicated squad-leader coordination workspace, separate from the workers' shared issue workspace. Coordination runs do not wait on worker file locks. Keep leader notes here and coordinate hand-offs through issue comments.\n\n"
+	}
+	return fmt.Sprintf("## Leader coordination workspace\n\n"+
+		"This run uses a dedicated squad-leader coordination workspace, separate from the workers' shared issue workspace, so your turn never waits on or blocks a worker holding that workspace. Workers' collaborative files live at `%s` — read them there when you need shared artifacts. Keep leader notes here and coordinate hand-offs through issue comments; do not write into the workers' workspace from this directory unless a task explicitly requires it.\n\n",
+		sharedPath)
+}
+
 // maxConflictListBytes bounds the RENDERED file list, in bytes of the escaped
 // output rather than in entries: a git path can be as long as the filesystem
 // allows, so a per-entry count bounds nothing. 4 KiB is roughly a thousand
@@ -529,6 +558,13 @@ func BuildPrompt(task Task, provider string, options ...PromptOption) string {
 		}
 		body += blocks
 	}
+	if provider == "doubao" && task.IssueID != "" && task.ChatSessionID == "" && task.DocID == "" &&
+		!strings.Contains(body, "Final-response delivery for the Doubao runtime") {
+		if !strings.HasSuffix(body, "\n\n") {
+			body += "\n"
+		}
+		body += execenv.BuildDoubaoFinalResponseInstructions(taskIsSquadLeader(task))
+	}
 	return body
 }
 
@@ -569,7 +605,9 @@ func buildPromptBodyWithOptions(task Task, provider string, opts promptOpts) str
 		} else {
 			fmt.Fprintf(&b, "Inspect this configuration with `multica issue wakeup get %s %s --output json`. If recurring work is no longer needed, disable it with `multica issue wakeup disable %s %s`.\n", task.IssueID, task.WakeupID, task.IssueID, task.WakeupID)
 		}
-		if task.TriggerCommentID != "" {
+		if provider == "doubao" {
+			b.WriteString(execenv.BuildDoubaoFinalResponseInstructions(taskIsSquadLeader(task)))
+		} else if task.TriggerCommentID != "" {
 			b.WriteString(execenv.BuildWakeupReplyInstructions(task.IssueID, task.TriggerCommentID))
 		}
 		return b.String()
@@ -969,7 +1007,9 @@ func buildCommentPromptWithOptions(task Task, provider string, opts promptOpts) 
 	// merged comment (MUL-4348). Same-thread follow-ups collapse to a single
 	// group upstream, so they keep the ordinary single-parent path below and can
 	// never be split into duplicate replies.
-	if targets := commentReplyThreads(task); len(targets) >= 2 {
+	if provider == "doubao" {
+		b.WriteString(execenv.BuildDoubaoFinalResponseInstructions(taskIsSquadLeader(task)))
+	} else if targets := commentReplyThreads(task); len(targets) >= 2 {
 		b.WriteString(execenv.BuildMultiThreadCommentReplyInstructions(task.IssueID, targets, taskIsSquadLeader(task)))
 	} else if len(targets) == 1 {
 		b.WriteString(execenv.BuildCommentReplyInstructions(provider, task.IssueID, targets[0].ParentID, taskIsSquadLeader(task)))

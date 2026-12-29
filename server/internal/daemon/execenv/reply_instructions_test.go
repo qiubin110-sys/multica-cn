@@ -433,3 +433,27 @@ func TestBuildWakeupReplyInstructionsWindowsVariants(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildCommentReplyInstructionsDoubaoUsesFinalResponse(t *testing.T) {
+	t.Parallel()
+	leader := BuildCommentReplyInstructions("doubao", "issue-1", "comment-1", true)
+	for _, want := range []string{
+		"Do NOT run `multica issue comment add`",
+		"final response text",
+		"no_action: <short reason>",
+		"mention://agent/",
+	} {
+		if !strings.Contains(leader, want) {
+			t.Fatalf("doubao leader instructions missing %q:\n%s", want, leader)
+		}
+	}
+	for _, banned := range []string{"--content-file", "--parent"} {
+		if strings.Contains(leader, banned) {
+			t.Fatalf("doubao leader instructions still contain %q:\n%s", banned, leader)
+		}
+	}
+	worker := BuildCommentReplyInstructions("doubao", "issue-1", "comment-1", false)
+	if strings.Contains(worker, "no_action: <short reason>") {
+		t.Fatalf("non-leader doubao instructions should not offer no_action sentinel:\n%s", worker)
+	}
+}

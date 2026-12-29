@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -80,6 +81,14 @@ func finalReplyFromOutput(task db.AgentTaskQueue) string {
 	// literal `\n` decoded; formatted output is stored verbatim. See
 	// util.DecodeEscapedAgentOutput for the exact contract.
 	body := util.DecodeEscapedAgentOutput(payload.Output)
+	if task.IsLeaderTask && isLeaderNoActionOutput(body) {
+		slog.Info("suppressing squad leader no_action final output",
+			"task_id", util.UUIDToString(task.ID),
+			"issue_id", util.UUIDToString(task.IssueID),
+			"agent_id", util.UUIDToString(task.AgentID),
+		)
+		return ""
+	}
 	if task.TriggerCommentID.Valid && isTrivialDoneOutput(body) {
 		slog.Warn("suppressing trivial comment-trigger fallback output",
 			"task_id", util.UUIDToString(task.ID),
@@ -91,6 +100,19 @@ func finalReplyFromOutput(task db.AgentTaskQueue) string {
 	// Redact first, then bound: a runaway raw-stream Output (GH #5455) must
 	// never reach the issue thread, even as a clipped excerpt.
 	return truncateFallbackCommentBody(redact.Prose(body), maxSynthesizedFallbackCommentRunes)
+}
+
+// isLeaderNoActionOutput recognizes the squad-leader no-op sentinel used by
+// runtimes that cannot record `squad activity` (the Doubao CLI loses task
+// identity in its isolated tool environment). Without this guard that sentinel
+// would be auto-posted as an agent comment, creating noise or even a new
+// hand-off round.
+func isLeaderNoActionOutput(body string) bool {
+	s := strings.ToLower(strings.TrimSpace(body))
+	if s == "no_action" {
+		return true
+	}
+	return strings.HasPrefix(s, "no_action:") || strings.HasPrefix(s, "no_action：")
 }
 
 // FinalReplyID is the comment id of a run's final reply. Being derived from the

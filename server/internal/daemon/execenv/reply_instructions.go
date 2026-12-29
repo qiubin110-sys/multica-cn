@@ -168,7 +168,32 @@ func BuildCommentReplyInstructions(provider, issueID, triggerCommentID string, s
 	if triggerCommentID == "" {
 		return ""
 	}
+	if provider == "doubao" {
+		return BuildDoubaoFinalResponseInstructions(squadLeader)
+	}
 	return buildCommentReplyInstructionsSlim(provider, issueID, triggerCommentID, squadLeader)
+}
+
+// BuildDoubaoFinalResponseInstructions is the delivery block for the Doubao
+// runtime. Its local tool environment runs in its own per-chat workspace and
+// does not inherit the daemon-injected MULTICA_TOKEN / MULTICA_TASK_ID, so any
+// `multica issue comment add` or `squad activity` call falls back to the
+// owner's personal member credentials. Those member comments are routed like a
+// human reply and retrigger workers, producing hand-off loops. The platform's
+// final-reply publisher already posts the run's actual final output as an
+// agent-authored comment (with the task identity and triggering thread) and
+// dispatches mentions from it, so Doubao only needs to answer in its final
+// response text.
+func BuildDoubaoFinalResponseInstructions(squadLeader bool) string {
+	noAction := ""
+	if squadLeader {
+		noAction = "- If you are a squad leader with no action to take this turn, output exactly one line `no_action: <short reason>` and nothing else. The platform suppresses that sentinel; do not try to record it with `multica squad activity`.\n"
+	}
+	return "## Final-response delivery for the Doubao runtime (highest priority)\n\n" +
+		"Your tool environment runs in an isolated per-chat directory and does NOT inherit this task's Multica identity. Do NOT run `multica issue comment add`, `multica squad activity`, or any other CLI command that writes comments or activity: those writes fall back to the workspace owner's member credentials and retrigger agents in a loop.\n\n" +
+		"Your final response text is automatically published by the platform as this task's agent-authored comment (correct identity, task link, and triggering thread), and any agent mention in it triggers that agent. Put the complete reply or hand-off directly in your final response text. To hand off, include a standard mention link such as `[@Name](mention://agent/<agent-id>)` copied from the discussion.\n\n" +
+		"- Read-only CLI commands such as `multica issue get` and `multica issue comment list` are still allowed.\n" +
+		noAction
 }
 
 // buildCommentReplyInstructionsSlim is the compressed reply-instructions

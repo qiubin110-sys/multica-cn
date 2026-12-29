@@ -24,6 +24,12 @@ const agentWorkspacesDirName = ".agent-workspaces"
 // does not mistake it for a disposable task environment.
 const sharedIssueWorkspacesDirName = ".shared-workspaces"
 
+// leaderWorkspacesDirName stores one durable coordination directory per issue
+// for squad-leader runs. Leaders coordinate through issue comments and do not
+// need to hold the workers' shared-workspace mutex; keeping leader files here
+// stops a leader turn from blocking (or being blocked by) a worker's run.
+const leaderWorkspacesDirName = ".leader-workspaces"
+
 // agentWorkspaceMarkerFile documents ownership of a persistent agent
 // workspace. It is intentionally small and non-secret: it lets a person tell
 // which agent owns the folder and lets future maintenance detect a directory
@@ -33,6 +39,10 @@ const agentWorkspaceMarkerFile = ".multica-agent-workspace.json"
 // sharedIssueWorkspaceMarkerFile documents ownership of an issue's shared
 // collaboration workspace.
 const sharedIssueWorkspaceMarkerFile = ".multica-shared-workspace.json"
+
+// leaderWorkspaceMarkerFile documents ownership of an issue's squad-leader
+// coordination workspace.
+const leaderWorkspaceMarkerFile = ".multica-leader-workspace.json"
 
 type agentWorkspaceMarker struct {
 	ManagedBy   string `json:"managed_by"`
@@ -46,6 +56,14 @@ type sharedIssueWorkspaceMarker struct {
 	WorkspaceID     string `json:"workspace_id"`
 	IssueID         string `json:"issue_id"`
 	IssueIdentifier string `json:"issue_identifier,omitempty"`
+}
+
+type leaderWorkspaceMarker struct {
+	ManagedBy       string `json:"managed_by"`
+	WorkspaceID     string `json:"workspace_id"`
+	IssueID         string `json:"issue_id"`
+	IssueIdentifier string `json:"issue_identifier,omitempty"`
+	Role            string `json:"role"`
 }
 
 // agentHomeAssignmentForTask returns the persistent home workspace for an
@@ -151,6 +169,59 @@ func sharedIssueAssignmentForTask(task Task, workspacesRoot, daemonID string) (*
 		AbsPath:     root,
 		RealPath:    realPath,
 		SharedIssue: true,
+	}, nil
+}
+
+// leaderIssueAssignmentForTask returns the durable per-issue coordination
+// workspace for squad-leader runs. Workers keep using the shared issue
+// workspace with its path mutex; the leader runs here so its turns neither wait
+// on a worker's lock nor overwrite worker runtime config files.
+func leaderIssueAssignmentForTask(task Task, workspacesRoot, daemonID string) (*localDirectoryAssignment, error) {
+	if task.IssueID == "" || workspacesRoot == "" || task.QuickCreatePrompt != "" {
+		return nil, nil
+	}
+	workspaceID := strings.TrimSpace(task.WorkspaceID)
+	issueID := strings.TrimSpace(task.IssueID)
+	if !safeWorkspaceSegment(workspaceID) || !safeWorkspaceSegment(issueID) {
+		return nil, errors.New("leader workspace: invalid workspace_id or issue_id path segment")
+	}
+
+	root := filepath.Join(workspacesRoot, leaderWorkspacesDirName, workspaceID, sharedIssueDirName(task.IssueIdentifier, issueID))
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return nil, fmt.Errorf("leader workspace: create %s: %w", root, err)
+	}
+
+	markerPath := filepath.Join(root, leaderWorkspaceMarkerFile)
+	if _, err := os.Stat(markerPath); os.IsNotExist(err) {
+		marker := leaderWorkspaceMarker{
+			ManagedBy:       "multica-daemon",
+			WorkspaceID:     workspaceID,
+			IssueID:         issueID,
+			IssueIdentifier: strings.TrimSpace(task.IssueIdentifier),
+			Role:            "squad_leader",
+		}
+		if writeErr := writeWorkspaceMarker(markerPath, marker, "leader workspace"); writeErr != nil {
+			return nil, writeErr
+		}
+	}
+
+	realPath, err := resolveRealPath(root)
+	if err != nil {
+		return nil, err
+	}
+	label := "leader coordination workspace"
+	if ident := strings.TrimSpace(task.IssueIdentifier); ident != "" {
+		label = ident + " leader workspace"
+	}
+	return &localDirectoryAssignment{
+		Ref: localDirectoryRef{
+			LocalPath: root,
+			DaemonID:  strings.TrimSpace(daemonID),
+			Label:     label,
+		},
+		AbsPath:         root,
+		RealPath:        realPath,
+		LeaderWorkspace: true,
 	}, nil
 }
 

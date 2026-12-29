@@ -11162,6 +11162,14 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		switch {
 		case localAssignment.AgentHome:
 			promptOptions = append(promptOptions, WithAgentHomeWorkspace())
+		case localAssignment.LeaderWorkspace:
+			sharedPath := ""
+			if shared, sharedErr := sharedIssueAssignmentForTask(task, d.cfg.WorkspacesRoot, d.cfg.DaemonID); sharedErr == nil && shared != nil {
+				sharedPath = shared.AbsPath
+			} else if sharedErr != nil {
+				d.logger.Warn("leader workspace: resolve shared issue workspace path failed", "error", sharedErr)
+			}
+			promptOptions = append(promptOptions, WithLeaderWorkspace(sharedPath))
 		case localAssignment.SharedIssue:
 			promptOptions = append(promptOptions, WithSharedIssueWorkspace())
 		default:
@@ -11772,6 +11780,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		prompt, execOpts.SystemPrompt = traeRuntimeBriefPrompt(prompt, runtimeBrief, env.WorkDir, runtimeBriefWritten)
 	} else if providerNeedsInlineSystemPrompt(provider) {
 		execOpts.SystemPrompt = runtimeBrief
+		if provider == "doubao" && task.IssueID != "" && task.ChatSessionID == "" && task.DocID == "" {
+			execOpts.SystemPrompt += "\n\n" + execenv.BuildDoubaoFinalResponseInstructions(taskIsSquadLeader(task))
+		}
 	}
 
 	// A quick-actions refresh task from a server that predates server-side
@@ -12020,6 +12031,9 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			runtimeBriefWritten = true
 			if providerNeedsInlineSystemPrompt(provider) {
 				execOpts.SystemPrompt = runtimeBrief
+				if provider == "doubao" && task.IssueID != "" && task.ChatSessionID == "" && task.DocID == "" {
+					execOpts.SystemPrompt += "\n\n" + execenv.BuildDoubaoFinalResponseInstructions(taskIsSquadLeader(task))
+				}
 			}
 		}
 		freshPrompt, freshSkills := buildRuntimePrompt(task, provider, env.SkillDirectories, promptOptions...)
