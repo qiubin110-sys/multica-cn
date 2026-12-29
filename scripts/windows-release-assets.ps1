@@ -268,8 +268,8 @@ try {
                 & node scripts/package.mjs `
                     --win --x64 --arm64 `
                     --publish never `
-                    -c.publish.owner=qiubin110-sys `
-                    -c.publish.repo=multica-cn
+                    '-c.publish.owner=qiubin110-sys' `
+                    '-c.publish.repo=multica-cn'
                 if ($LASTEXITCODE -ne 0) { throw "Desktop packaging failed (exit $LASTEXITCODE)" }
             } finally {
                 Pop-Location
