@@ -12,17 +12,13 @@ import (
 	"strings"
 )
 
-// DefaultProxyURL is only a fallback placeholder for a local mixed inbound.
-// Users are expected to point ProxyURL at whatever proxy port their own VPN
-// client exposes.
-const DefaultProxyURL = "http://127.0.0.1:10808"
-
 // Config is the machine-local VPN integration configuration edited from the
 // Settings → VPN Proxy page. It deliberately lives outside the database:
 // the executable path belongs to the computer running the daemon, not to a
 // workspace or user account.
 type Config struct {
 	Enabled        bool   `json:"enabled"`
+	DisplayName    string `json:"display_name"`
 	ExecutablePath string `json:"executable_path"`
 	ProxyURL       string `json:"proxy_url"`
 }
@@ -53,8 +49,9 @@ func Path() string {
 func Default() Config {
 	return Config{
 		Enabled:        false,
+		DisplayName:    "",
 		ExecutablePath: "",
-		ProxyURL:       DefaultProxyURL,
+		ProxyURL:       "",
 	}
 }
 
@@ -73,11 +70,9 @@ func Load() (cfg Config, exists bool, err error) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return Default(), true, fmt.Errorf("invalid VPN config JSON: %w", err)
 	}
+	cfg.DisplayName = strings.TrimSpace(cfg.DisplayName)
 	cfg.ExecutablePath = strings.TrimSpace(cfg.ExecutablePath)
 	cfg.ProxyURL = strings.TrimSpace(cfg.ProxyURL)
-	if cfg.ProxyURL == "" {
-		cfg.ProxyURL = DefaultProxyURL
-	}
 	return cfg, true, nil
 }
 
@@ -166,6 +161,7 @@ func ParseProxy(raw string) (Endpoint, error) {
 
 // Normalize validates user-editable fields and returns the canonical config.
 func Normalize(cfg Config) (Config, error) {
+	cfg.DisplayName = strings.TrimSpace(cfg.DisplayName)
 	cfg.ExecutablePath = strings.TrimSpace(cfg.ExecutablePath)
 	cfg.ExecutablePath = strings.Trim(cfg.ExecutablePath, "\"")
 	cfg.ProxyURL = strings.TrimSpace(cfg.ProxyURL)

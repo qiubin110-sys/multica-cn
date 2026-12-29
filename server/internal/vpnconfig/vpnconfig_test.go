@@ -17,7 +17,7 @@ func TestParseProxy(t *testing.T) {
 		wantErr    bool
 	}{
 		{"http://127.0.0.1:7890", "http", "127.0.0.1", 7890, "http://127.0.0.1:7890", false},
-		{"127.0.0.1:10808", "http", "127.0.0.1", 10808, "http://127.0.0.1:10808", false},
+		{"127.0.0.1:7890", "http", "127.0.0.1", 7890, "http://127.0.0.1:7890", false},
 		{"socks5://localhost:1080", "socks5", "localhost", 1080, "socks5://localhost:1080", false},
 		{"http://localhost", "http", "localhost", 80, "http://localhost:80", false},
 		{"http://127.0.0.1:7890/path", "", "", 0, "", true},
@@ -53,7 +53,7 @@ func TestSaveLoadAndNormalize(t *testing.T) {
 	if exists {
 		t.Fatal("expected missing config to report exists=false")
 	}
-	if cfg.Enabled || cfg.ExecutablePath != "" || cfg.ProxyURL != DefaultProxyURL {
+	if cfg.Enabled || cfg.DisplayName != "" || cfg.ExecutablePath != "" || cfg.ProxyURL != "" {
 		t.Fatalf("unexpected default config: %+v", cfg)
 	}
 
@@ -61,11 +61,11 @@ func TestSaveLoadAndNormalize(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("stub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	normalized, err := Normalize(Config{Enabled: true, ExecutablePath: `"` + exe + `"`, ProxyURL: "127.0.0.1:7890"})
+	normalized, err := Normalize(Config{Enabled: true, DisplayName: "  My VPN  ", ExecutablePath: `"` + exe + `"`, ProxyURL: "127.0.0.1:7890"})
 	if err != nil {
 		t.Fatalf("Normalize: %v", err)
 	}
-	if normalized.ExecutablePath != exe || normalized.ProxyURL != "http://127.0.0.1:7890" || !normalized.Enabled {
+	if normalized.DisplayName != "My VPN" || normalized.ExecutablePath != exe || normalized.ProxyURL != "http://127.0.0.1:7890" || !normalized.Enabled {
 		t.Fatalf("unexpected normalized config: %+v", normalized)
 	}
 	if err := Save(normalized); err != nil {

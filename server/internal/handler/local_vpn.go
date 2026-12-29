@@ -21,6 +21,7 @@ import (
 // These values configure the computer that runs the daemon, not the workspace.
 type LocalVPNSettings struct {
 	Enabled        bool   `json:"enabled"`
+	DisplayName    string `json:"display_name"`
 	ExecutablePath string `json:"executable_path"`
 	ProxyURL       string `json:"proxy_url"`
 }
@@ -41,6 +42,7 @@ func localVPNStatus(cfg vpnconfig.Config, configPath string) LocalVPNStatus {
 	st := LocalVPNStatus{
 		LocalVPNSettings: LocalVPNSettings{
 			Enabled:        cfg.Enabled,
+			DisplayName:    cfg.DisplayName,
 			ExecutablePath: cfg.ExecutablePath,
 			ProxyURL:       cfg.ProxyURL,
 		},
@@ -90,6 +92,7 @@ func (h *Handler) UpdateLocalVPNSettings(w http.ResponseWriter, r *http.Request)
 	}
 	normalized, err := vpnconfig.Normalize(vpnconfig.Config{
 		Enabled:        req.Enabled,
+		DisplayName:    req.DisplayName,
 		ExecutablePath: req.ExecutablePath,
 		ProxyURL:       req.ProxyURL,
 	})

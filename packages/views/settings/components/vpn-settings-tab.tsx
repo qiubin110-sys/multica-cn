@@ -39,6 +39,10 @@ const COPY = {
     exe_unset: "未配置启动程序",
     config_path: "配置文件",
     refresh: "刷新状态",
+    name_title: "VPN 名称",
+    name_desc: "用于本页状态和右下角托盘菜单显示；留空时自动使用启动程序文件名。",
+    name_label: "显示名称",
+    name_placeholder: "例如：我的 VPN",
     launch_title: "VPN 软件启动路径",
     launch_desc:
       "选择你自己的 VPN 客户端可执行文件（.exe / .cmd / .bat）。保存后可在本页直接启动或停止 VPN，托盘菜单的本地 VPN 开关也会使用这个路径。",
@@ -48,9 +52,9 @@ const COPY = {
     browse_hint: "点击“浏览…”会在运行 Multica 的电脑上打开文件选择框；也可以直接粘贴完整路径。",
     proxy_title: "本地代理地址",
     proxy_label: "代理地址",
-    proxy_placeholder: "http://127.0.0.1:10808",
+    proxy_placeholder: "http://127.0.0.1:<端口>",
     proxy_desc:
-      "填写 VPN 客户端暴露的本地 HTTP / SOCKS5 代理地址与端口（例如 Clash Verge 常见 7890，v2rayN 常见 10808，按你的客户端实际设置填写）。",
+      "填写 VPN 客户端暴露的本地 HTTP / SOCKS5 代理地址与端口，按你的客户端实际设置填写。",
     actions_title: "VPN 控制",
     actions_desc:
       "启动 VPN 会拉起上面配置的客户端并等待代理端口就绪；停止 VPN 会结束该客户端及其子进程，并关闭 Windows 系统代理开关。",
@@ -88,6 +92,10 @@ const COPY = {
     exe_unset: "No executable configured",
     config_path: "Config file",
     refresh: "Refresh",
+    name_title: "VPN name",
+    name_desc: "Shown on this page and in the tray menu; when empty, the executable filename is used.",
+    name_label: "Display name",
+    name_placeholder: "e.g. My VPN",
     launch_title: "VPN executable path",
     launch_desc:
       "Choose your own VPN client executable (.exe / .cmd / .bat). Once saved you can start or stop the VPN from this page, and the tray local-VPN toggle uses the same path.",
@@ -97,9 +105,9 @@ const COPY = {
     browse_hint: "“Browse…” opens a file picker on the computer running Multica; you can also paste an absolute path.",
     proxy_title: "Local proxy address",
     proxy_label: "Proxy URL",
-    proxy_placeholder: "http://127.0.0.1:10808",
+    proxy_placeholder: "http://127.0.0.1:<port>",
     proxy_desc:
-      "Enter the local HTTP / SOCKS5 proxy exposed by your VPN client (for example Clash Verge often uses 7890; v2rayN often uses 10808). Use whatever your client actually listens on.",
+      "Enter the local HTTP / SOCKS5 proxy address and port exposed by your VPN client, using whatever your client actually listens on.",
     actions_title: "VPN control",
     actions_desc:
       "Start launches the configured client and waits for its proxy port. Stop terminates the client and its child processes and clears the Windows system proxy flag.",
@@ -147,8 +155,9 @@ export function VpnSettingsTab() {
   const data = query.data;
   const [form, setForm] = useState<LocalVPNSettings>({
     enabled: false,
+    display_name: "",
     executable_path: "",
-    proxy_url: "http://127.0.0.1:10808",
+    proxy_url: "",
   });
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -159,6 +168,7 @@ export function VpnSettingsTab() {
     if (!dirty) {
       setForm({
         enabled: data.enabled,
+        display_name: data.display_name ?? "",
         executable_path: data.executable_path,
         proxy_url: data.proxy_url,
       });
@@ -180,6 +190,7 @@ export function VpnSettingsTab() {
       queryClient.setQueryData(queryKey, next);
       setForm({
         enabled: next.enabled,
+        display_name: next.display_name ?? "",
         executable_path: next.executable_path,
         proxy_url: next.proxy_url,
       });
@@ -341,7 +352,7 @@ export function VpnSettingsTab() {
                     }
                   />
                   <span className="break-all font-mono text-[11px] text-muted-foreground">
-                    {data.proxy_host}:{data.proxy_port}
+                    {data.proxy_host && data.proxy_port ? `${data.proxy_host}:${data.proxy_port}` : "—"}
                   </span>
                 </div>
                 <div className="break-all text-[11px] leading-5 text-muted-foreground">
@@ -352,6 +363,30 @@ export function VpnSettingsTab() {
                 ) : null}
               </>
             ) : null}
+          </div>
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection
+        title={copy.name_title}
+        description={copy.name_desc}
+        anchor="vpn-name"
+      >
+        <SettingsCard>
+          <div className="space-y-2 px-4 py-4">
+            <label htmlFor="vpn-display-name" className="text-label font-medium text-foreground">
+              {copy.name_label}
+            </label>
+            <Input
+              id="vpn-display-name"
+              type="text"
+              spellCheck={false}
+              autoComplete="off"
+              value={form.display_name}
+              onChange={(event) => updateForm({ display_name: event.target.value })}
+              placeholder={copy.name_placeholder}
+              className="text-caption"
+            />
           </div>
         </SettingsCard>
       </SettingsSection>

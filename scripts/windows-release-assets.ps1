@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
 Build and optionally upload the Windows-only assets for a Multica CN release.
@@ -175,11 +175,14 @@ function Write-Step([string]$Message) {
     Write-Host "=== $Message ==="
 }
 
-function Test-LocalProxy {
+function Test-TcpEndpoint([string]$Url) {
+    if (-not $Url) { return $false }
     $client = $null
     try {
+        $uri = [System.Uri]$Url
+        if (-not $uri.Host -or $uri.Port -le 0) { return $false }
         $client = [System.Net.Sockets.TcpClient]::new()
-        $task = $client.ConnectAsync('127.0.0.1', 10808)
+        $task = $client.ConnectAsync($uri.Host, $uri.Port)
         if ($task.Wait(300) -and $client.Connected) { return $true }
     } catch {
     } finally {
@@ -188,15 +191,31 @@ function Test-LocalProxy {
     return $false
 }
 
+function Get-ConfiguredProxyUrl {
+    $cfgPath = $env:MULTICA_VPN_CONFIG
+    if (-not $cfgPath) { $cfgPath = Join-Path $env:USERPROFILE '.multica\vpn.json' }
+    if (Test-Path -LiteralPath $cfgPath) {
+        try {
+            $raw = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($raw.enabled -and $raw.proxy_url) { return ([string]$raw.proxy_url).Trim() }
+        } catch {
+        }
+    }
+    return ''
+}
+
 $ProxyUrl = ''
 if ($env:HTTPS_PROXY) {
     $ProxyUrl = $env:HTTPS_PROXY
 } elseif ($env:HTTP_PROXY) {
     $ProxyUrl = $env:HTTP_PROXY
-} elseif (Test-LocalProxy) {
-    $ProxyUrl = 'http://127.0.0.1:10808'
-    $env:HTTPS_PROXY = $ProxyUrl
-    $env:HTTP_PROXY = $ProxyUrl
+} else {
+    $configuredProxy = Get-ConfiguredProxyUrl
+    if ($configuredProxy -and (Test-TcpEndpoint $configuredProxy)) {
+        $ProxyUrl = $configuredProxy
+        $env:HTTPS_PROXY = $ProxyUrl
+        $env:HTTP_PROXY = $ProxyUrl
+    }
 }
 if ($ProxyUrl) {
     Write-Host "[env] using proxy: $ProxyUrl"

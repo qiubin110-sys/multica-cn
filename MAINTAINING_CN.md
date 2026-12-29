@@ -134,5 +134,5 @@ pwsh -File scripts\windows-release-assets.ps1 -Tag v0.18.0-cn.2 -SkipInstall -Up
 - 保留原始 `LICENSE`、`NOTICE`、Multica 品牌和界面版权归属信息；不要移除或替换 Multica Logo/产品名。
 - 本机 VPN 代理设置仅适用于本机部署 / 本地客户端，不适用于公开托管 SaaS。
 - 不提交个人本机路径、账号、token、Cookie、`.env`、`server/server.exe` 等本地文件。
-- 不修改用户本机代理软件配置（例如 v2rayN 配置/代码）。
+- 不修改用户本机代理软件配置（例如任意 VPN 客户端配置/代码）。
 - 自动化只做检测和归集；合并上游、修改代码、发布版本需要经过 CI 和人工确认。

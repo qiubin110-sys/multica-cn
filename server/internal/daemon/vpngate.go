@@ -24,12 +24,11 @@ import (
 //
 // Rules (set by the operator of this deployment):
 //   - Providers listed in MULTICA_VPN_GATE_PROVIDERS (default codex, grok,
-//     antigravity, muse) must be reported OFFLINE in Multica whenever the local VPN
-//     listener (default 127.0.0.1:10808) is not accepting connections —
-//     regardless of whether the daemon/CLI itself is alive.
+//     antigravity, muse) must be reported OFFLINE in Multica whenever the local
+//     VPN listener configured in Settings → VPN Proxy is not accepting
+//     connections — regardless of whether the daemon/CLI itself is alive.
 //   - After the VPN comes up, the daemon runs up to TWO egress probe rounds per
-//     provider through the local HTTP proxy (the v2rayN mixed inbound speaks
-//     HTTP CONNECT on the same port): the first after MULTICA_VPN_PROBE_DELAY
+//     provider through the configured local HTTP proxy: the first after MULTICA_VPN_PROBE_DELAY
 //     (5s by default) and, for providers that did not pass, a second one
 //     MULTICA_VPN_PROBE_RETRY_DELAY later (5s by default → at +10s). A provider
 //     whose upstream answers through the proxy becomes online; the rest stay
@@ -100,15 +99,6 @@ func vpnGateDefaultTargets() map[string][]string {
 	}
 }
 
-func vpnConfigEndpoint(cfg vpnconfig.Config) vpnconfig.Endpoint {
-	ep, err := vpnconfig.ParseProxy(cfg.ProxyURL)
-	if err == nil {
-		return ep
-	}
-	fallback, _ := vpnconfig.ParseProxy(vpnconfig.DefaultProxyURL)
-	return fallback
-}
-
 // ensureInit loads the gate configuration once. A machine-local vpn.json
 // written from Settings → VPN Proxy takes precedence over the legacy
 // MULTICA_VPN_* environment variables; the env vars remain a fallback for
@@ -120,9 +110,9 @@ func (g *vpnGateState) ensureInit(logger func(format string, args ...any)) {
 		return
 	}
 	g.inited = true
-	g.scheme = "http"
-	g.host = "127.0.0.1"
-	g.port = 10808
+	g.scheme = ""
+	g.host = ""
+	g.port = 0
 	rawProviders := strings.TrimSpace(os.Getenv("MULTICA_VPN_GATE_PROVIDERS"))
 	if rawProviders == "" {
 		rawProviders = "codex,grok,antigravity,muse"
@@ -154,21 +144,44 @@ func (g *vpnGateState) ensureInit(logger func(format string, args ...any)) {
 	g.targets = vpnGateDefaultTargets()
 
 	if cfg, exists, err := vpnconfig.Load(); err == nil && exists {
-		ep := vpnConfigEndpoint(cfg)
-		g.enabled = cfg.Enabled
-		g.scheme = ep.Scheme
-		g.host = ep.Host
-		g.port = ep.Port
 		g.configLoaded = true
 		g.config = cfg
+		if ep, parseErr := vpnconfig.ParseProxy(cfg.ProxyURL); parseErr == nil {
+			g.enabled = cfg.Enabled
+			g.scheme = ep.Scheme
+			g.host = ep.Host
+			g.port = ep.Port
+		} else if cfg.Enabled && logger != nil {
+			logger("vpn gate: local VPN proxy URL is missing or invalid; gate disabled",
+				"config", vpnconfig.Path(), "error", parseErr)
+		}
 	} else {
 		if err != nil && logger != nil {
 			logger("vpn gate: unreadable local VPN config ignored", "config", vpnconfig.Path(), "error", err)
 		}
 		if vpnGateEnvFlag("MULTICA_VPN_GATE") {
-			g.enabled = true
-			if v := strings.TrimSpace(os.Getenv("MULTICA_VPN_PORT")); v != "" {
+			if raw := strings.TrimSpace(os.Getenv("MULTICA_VPN_PROXY_URL")); raw != "" {
+				if ep, parseErr := vpnconfig.ParseProxy(raw); parseErr == nil {
+					g.enabled = true
+					g.scheme = ep.Scheme
+					g.host = ep.Host
+					g.port = ep.Port
+				} else if logger != nil {
+					logger("vpn gate: MULTICA_VPN_PROXY_URL is invalid; gate disabled", "error", parseErr)
+				}
+			} else if v := strings.TrimSpace(os.Getenv("MULTICA_VPN_PORT")); v != "" {
 				if n, err := strconv.Atoi(v); err == nil && n > 0 && n < 65536 {
+					host := strings.TrimSpace(os.Getenv("MULTICA_VPN_HOST"))
+					if host == "" {
+						host = "127.0.0.1"
+					}
+					scheme := strings.TrimSpace(os.Getenv("MULTICA_VPN_SCHEME"))
+					if scheme == "" {
+						scheme = "http"
+					}
+					g.enabled = true
+					g.scheme = scheme
+					g.host = host
 					g.port = n
 				}
 			}
@@ -204,19 +217,26 @@ func (g *vpnGateState) reloadConfig() (changed bool, gateChanged bool, wasEnable
 	if !exists {
 		return false, false, g.isEnabled(), nil
 	}
-	ep, parseErr := vpnconfig.ParseProxy(cfg.ProxyURL)
-	if parseErr != nil {
-		return false, false, g.isEnabled(), parseErr
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.configLoaded && g.config == cfg {
 		return false, false, g.enabled, nil
 	}
 	wasEnabled = g.enabled
-	endpointChanged := g.host != ep.Host || g.port != ep.Port || g.scheme != ep.Scheme
 	g.configLoaded = true
 	g.config = cfg
+	ep, parseErr := vpnconfig.ParseProxy(cfg.ProxyURL)
+	if parseErr != nil {
+		// Missing/invalid proxy URL means the gate cannot function: cool the
+		// gate down instead of keeping a stale endpoint active.
+		g.enabled = false
+		g.scheme = ""
+		g.host = ""
+		g.port = 0
+		g.blockedSnapshot.Store(nil)
+		return true, wasEnabled, wasEnabled, parseErr
+	}
+	endpointChanged := g.host != ep.Host || g.port != ep.Port || g.scheme != ep.Scheme
 	g.enabled = cfg.Enabled
 	g.scheme = ep.Scheme
 	g.host = ep.Host
@@ -274,14 +294,8 @@ func (g *vpnGateState) proxyEndpoint() (scheme, host string, port int) {
 
 func (g *vpnGateState) proxyURL() *url.URL {
 	scheme, host, port := g.proxyEndpoint()
-	if scheme == "" {
-		scheme = "http"
-	}
-	if host == "" {
-		host = "127.0.0.1"
-	}
-	if port <= 0 {
-		port = 10808
+	if scheme == "" || host == "" || port <= 0 {
+		return nil
 	}
 	return &url.URL{Scheme: scheme, Host: net.JoinHostPort(host, strconv.Itoa(port))}
 }
@@ -371,8 +385,8 @@ func (g *vpnGateState) applyProbeResult(reachable map[string]bool) (unblocked []
 }
 
 func vpnPortUp(host string, port int) bool {
-	if host == "" {
-		host = "127.0.0.1"
+	if host == "" || port <= 0 || port >= 65536 {
+		return false
 	}
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 400*time.Millisecond)
 	if err != nil {
@@ -442,6 +456,9 @@ func (g *vpnGateState) probeAllFiltered(ctx context.Context, logf func(msg strin
 	targets := g.targets
 	g.mu.Unlock()
 	proxyURL := g.proxyURL()
+	if proxyURL == nil {
+		return map[string]bool{}
+	}
 
 	results := make(map[string]bool, len(providers))
 	var mu sync.Mutex

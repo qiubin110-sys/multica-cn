@@ -1165,6 +1165,7 @@ async function answerOrTimeout(request: Promise<Response>): Promise<Response> {
 
 export interface LocalVPNSettings {
   enabled: boolean;
+  display_name: string;
   executable_path: string;
   proxy_url: string;
 }
