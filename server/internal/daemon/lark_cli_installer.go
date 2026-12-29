@@ -277,6 +277,7 @@ func probeLarkCLIVersion(ctx context.Context, path string) (string, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, larkCLIProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, path, "--version")
+	hideChildWindow(cmd)
 	// Strip LARKSUITE_CLI_AUTH_PROXY from the probe env so an official binary
 	// (without -tags authsidecar) never trips its fail-closed guard if the
 	// daemon's parent shell happened to export that variable.

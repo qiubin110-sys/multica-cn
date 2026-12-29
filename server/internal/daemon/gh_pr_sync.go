@@ -273,6 +273,7 @@ func fetchLocalGHPRSnapshot(ctx context.Context, realGH, owner, repo string, num
 		"-R", owner+"/"+repo,
 		"--json", localGHPRJSONFields,
 	)
+	hideChildWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return SyncGitHubPRItem{}, false

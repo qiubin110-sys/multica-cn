@@ -9,7 +9,13 @@ import (
 
 const supported = false
 
-func shellCommand(script string) *exec.Cmd { return exec.Command("cmd", "/C", script) }
+const createNewConsole = 0x00000010
+
+func shellCommand(script string) *exec.Cmd {
+	cmd := exec.Command("cmd", "/C", script)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNewConsole}
+	return cmd
+}
 
 func setProcessGroup(*exec.Cmd) {}
 

@@ -215,6 +215,12 @@ func (c Command) miseVersionProbeEnv(ctx context.Context) ([]string, error) {
 // this package gets. It runs at construction because both of them have to be in
 // place before the process exists.
 //
+// hideAgentWindow lives here rather than in each backend because every runtime
+// launch, version probe, model discovery and account probe in this package is
+// built through Command.exec/execVia. Keeping it at the constructor means a
+// new backend — or one of the probe paths that previously forgot the explicit
+// call — cannot flash a console window on Windows.
+//
 // Both used to be opt-in, and opt-in is why GH #7522 happened. Of the 27 places
 // this package starts a process, 8 asked for a process group; the rest left
 // their CLI in the daemon's group, where a group-wide signal cannot reach it.
@@ -228,6 +234,7 @@ func (c Command) miseVersionProbeEnv(ctx context.Context) ([]string, error) {
 // its own cmd.Cancel after construction and wins; claude, dsh and deveco do,
 // because they drive SIGTERM → grace → SIGKILL themselves.
 func newRuntimeCmd(cmd *exec.Cmd) *exec.Cmd {
+	hideAgentWindow(cmd)
 	configureProcessGroup(cmd)
 	cmd.Cancel = func() error {
 		signalProcessGroup(cmd, syscall.SIGKILL)

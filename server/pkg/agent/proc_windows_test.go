@@ -47,6 +47,32 @@ func TestHideAgentWindowSetsCreateNewConsole(t *testing.T) {
 	}
 }
 
+// TestRuntimeCommandConstructionHidesWindow guards the single launch boundary
+// shared by every backend, version probe and model/account probe. Individual
+// callers used to add hideAgentWindow by hand, so probe paths that skipped it
+// could still flash a console window. Command.exec/execVia must produce hidden
+// commands even when the caller forgets the explicit call.
+func TestRuntimeCommandConstructionHidesWindow(t *testing.T) {
+	cmd := NewCommand("cmd.exe", nil).exec(context.Background(), "/c", "exit", "0")
+	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.HideWindow {
+		t.Fatal("Command.exec must set HideWindow")
+	}
+	if cmd.SysProcAttr.CreationFlags&createNewConsole == 0 {
+		t.Fatalf("Command.exec must include CREATE_NEW_CONSOLE, got 0x%x", cmd.SysProcAttr.CreationFlags)
+	}
+
+	via, _, _ := NewCommand("cmd.exe", nil).execVia(context.Background(),
+		func(execName, lookedUp string, args []string, logger *slog.Logger) (string, []string) {
+			return "cmd.exe", []string{"/c", "exit", "0"}
+		}, "ignored", nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if via.SysProcAttr == nil || !via.SysProcAttr.HideWindow {
+		t.Fatal("Command.execVia must set HideWindow")
+	}
+	if via.SysProcAttr.CreationFlags&createNewConsole == 0 {
+		t.Fatalf("Command.execVia must include CREATE_NEW_CONSOLE, got 0x%x", via.SysProcAttr.CreationFlags)
+	}
+}
+
 // TestHideAgentWindowPreservesExistingSysProcAttr ensures hideAgentWindow
 // does not overwrite fields set by callers — a regression caught in PR #1474
 // where the whole SysProcAttr struct was replaced. We verify both a

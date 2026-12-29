@@ -18,7 +18,9 @@ func createSharedLink(src, dst string, isDir bool) error {
 	if !isDir {
 		return fmt.Errorf("create symlink %s -> %s: symlink privilege required for files on Windows", dst, src)
 	}
-	out, err := exec.Command("cmd", "/c", "mklink", "/J", dst, src).CombinedOutput()
+	cmd := exec.Command("cmd", "/c", "mklink", "/J", dst, src)
+	hideExecWindow(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("mklink /J %s %s: %s: %w", dst, src, out, err)
 	}

@@ -356,6 +356,7 @@ func ExcludeRuntimeFilesFromGit(agentEnv map[string]string, workDir, envRoot str
 // under env: core.excludesFile, else git's XDG default.
 func userGitExcludesFile(workDir string, env []string) string {
 	cmd := exec.Command("git", "-C", workDir, "config", "--get", "core.excludesFile")
+	hideExecWindow(cmd)
 	cmd.Env = env
 	if out, err := cmd.Output(); err == nil {
 		if path := strings.TrimSpace(string(out)); path != "" {

@@ -166,6 +166,7 @@ func RunManagedGH(args []string) int {
 
 func execRealGH(realGH string, ghArgs []string, token string) int {
 	child := exec.Command(realGH, ghArgs...)
+	hideAgentWindow(child)
 	child.Stdin = os.Stdin
 	child.Stdout = os.Stdout
 	child.Stderr = os.Stderr
