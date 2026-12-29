@@ -86,6 +86,25 @@
 - 旧 CN 迁移 `1059_runtime_profile_add_doubao` / `1060_runtime_profile_add_workbuddy` 已合并为 `cn_0001_runtime_profile_add_doubao_workbuddy`；已部署库升级时会重新执行一次幂等约束迁移，旧的 `schema_migrations` 记录保留但不再作为必需版本。
 - 同步上游时仍需检查上游是否修改了 `runtime_profile_protocol_family_check` 等共享约束；如有变化，在新的 CN 迁移里按最新上游白名单重新追加 CN 运行时。
 
+## Windows 发布资产
+
+CN Release 的 Windows 资产由本机脚本打包，不依赖 GitHub Actions：
+
+```powershell
+# 在 Windows 本机运行；需要 Node 22 / pnpm / Go，脚本会自动使用项目 tools\go
+pwsh -File scripts\windows-release-assets.ps1 -Tag v0.18.0-cn.2 -SkipInstall
+# 构建并上传到对应 GitHub Release（脚本会替换同名资产）
+pwsh -File scripts\windows-release-assets.ps1 -Tag v0.18.0-cn.2 -SkipInstall -Upload
+```
+
+产出（`dist/windows-release/<tag>/assets/`）：
+
+- CLI：`multica-cli-<version>-windows-{amd64,arm64}.zip` 与兼容旧命名的 `multica_windows_{amd64,arm64}.zip`
+- `checksums.txt`：覆盖上述 4 个 CLI 压缩包，格式与上游一致
+- 桌面端：`multica-desktop-<version>-windows-{x64,arm64}.exe`、对应 `.blockmap`、`latest.yml`、`latest-arm64.yml`
+
+桌面端使用 `--publish never` 构建，并由脚本把 publish owner/repo 覆盖为 `qiubin110-sys/multica-cn`，避免安装包更新源指向官方仓库。仅覆盖 Windows；macOS、Linux、Docker、Helm 和 Homebrew 暂不在该流程内。
+
 ## 日常反馈处理
 
 - 用户反馈统一走 GitHub Issues，模板在 `.github/ISSUE_TEMPLATE/`。
