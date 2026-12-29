@@ -67,7 +67,7 @@ function Resolve-7za {
     throw "7za.exe not found under node_modules; cannot bootstrap winCodeSign cache."
 }
 
-function Ensure-WinCodeSignCache {
+function Ensure-WinCodeSignCache([string]$GoExe) {
     $cacheBase = if ($env:ELECTRON_BUILDER_CACHE) {
         $env:ELECTRON_BUILDER_CACHE
     } else {
@@ -109,11 +109,24 @@ function Ensure-WinCodeSignCache {
     }
 
     # Legacy rcedit 1.x cannot rewrite resources on Electron's Windows ARM64
-    # executable ("Unable to commit changes"). electron-builder ships rcedit
-    # 2.0.0 as a separate zip; swap it into the cache used by app-builder.
-    $rceditMarker = Join-Path $cacheRoot 'rcedit-2.0.0.complete'
-    if (-not (Test-Path -LiteralPath $rceditMarker)) {
-        Write-Host '[cache] upgrading rcedit to 2.0.0 for Windows ARM64 resource editing'
+    # executable, and rcedit 2.0.0's UpdateResource call is flaky on Windows
+    # (it intermittently fails with "Unable to commit changes", and can
+    # corrupt the target on non-ASCII paths). Install rcedit 2.0.0 as the
+    # real binary and build a tiny retry/copy wrapper to use it safely.
+    $wrapperSource = Join-Path $Repo 'scripts\rcedit-wrapper\main.go'
+    if (-not (Test-Path -LiteralPath $wrapperSource)) {
+        throw "rcedit wrapper source not found: $wrapperSource"
+    }
+    $wrapperHash = (Get-FileHash -LiteralPath $wrapperSource -Algorithm SHA256).Hash.ToLowerInvariant()
+    $wrapperMarker = Join-Path $cacheRoot 'rcedit-wrapper.sha256'
+    $realX64 = Join-Path $finalDir 'rcedit-real-x64.exe'
+    $wrapperExe = Join-Path $finalDir 'rcedit-x64.exe'
+    $wrapperOk = (Test-Path -LiteralPath $realX64) -and
+        (Test-Path -LiteralPath $wrapperExe) -and
+        (Test-Path -LiteralPath $wrapperMarker) -and
+        ((Get-Content -LiteralPath $wrapperMarker -Raw).Trim() -eq $wrapperHash)
+    if (-not $wrapperOk) {
+        Write-Host '[cache] installing rcedit 2.0.0 + retry wrapper for Windows ARM64 resource editing'
         $rceditZip = Join-Path $cacheRoot 'rcedit-windows-2_0_0.zip'
         if (-not (Test-Path -LiteralPath $rceditZip) -or (Get-Item -LiteralPath $rceditZip).Length -eq 0) {
             $url = 'https://github.com/electron-userland/electron-builder-binaries/releases/download/win-codesign@1.1.0/rcedit-windows-2_0_0.zip'
@@ -132,11 +145,28 @@ function Ensure-WinCodeSignCache {
         if (-not (Test-Path -LiteralPath $newX64) -or -not (Test-Path -LiteralPath $newX86)) {
             throw "rcedit 2.0.0 archive did not contain rcedit-x64.exe and rcedit-x86.exe"
         }
-        Copy-Item -LiteralPath $newX64 -Destination (Join-Path $finalDir 'rcedit-x64.exe') -Force
+        Copy-Item -LiteralPath $newX64 -Destination $realX64 -Force
         Copy-Item -LiteralPath $newX86 -Destination (Join-Path $finalDir 'rcedit-ia32.exe') -Force
-        Set-Content -LiteralPath $rceditMarker -Value 'rcedit 2.0.0' -Encoding ascii
         Remove-Tree -Path $rceditTemp
-        Write-Host '[cache] rcedit 2.0.0 installed in winCodeSign cache'
+
+        if (-not $GoExe) { throw "Go executable required to build the rcedit wrapper" }
+        $buildOut = Join-Path $cacheRoot ("rcedit-wrapper-build-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + ".exe")
+        $saved = @{ GOOS = $env:GOOS; GOARCH = $env:GOARCH; CGO_ENABLED = $env:CGO_ENABLED }
+        try {
+            $env:GOOS = 'windows'
+            $env:GOARCH = 'amd64'
+            $env:CGO_ENABLED = '0'
+            & $GoExe build -o $buildOut $wrapperSource
+            if ($LASTEXITCODE -ne 0) { throw "Failed to build rcedit wrapper (exit $LASTEXITCODE)" }
+        } finally {
+            $env:GOOS = $saved.GOOS
+            $env:GOARCH = $saved.GOARCH
+            $env:CGO_ENABLED = $saved.CGO_ENABLED
+        }
+        Copy-Item -LiteralPath $buildOut -Destination $wrapperExe -Force
+        Remove-Item -LiteralPath $buildOut -Force -ErrorAction SilentlyContinue
+        Set-Content -LiteralPath $wrapperMarker -Value $wrapperHash -Encoding ascii
+        Write-Host '[cache] rcedit 2.0.0 retry wrapper installed in winCodeSign cache'
     }
 }
 
@@ -349,7 +379,7 @@ try {
             Write-Host '[pnpm] skipped dependency install (-SkipInstall)'
         }
 
-        Ensure-WinCodeSignCache
+        Ensure-WinCodeSignCache -GoExe $GoExe
 
         $savedSign = $env:CSC_IDENTITY_AUTO_DISCOVERY
         $savedEpTime = $env:EP_GH_IGNORE_TIME
