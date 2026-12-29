@@ -34,6 +34,19 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
+function Remove-Tree([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    for ($i = 0; $i -lt 8; $i++) {
+        try {
+            [System.IO.Directory]::Delete($Path, $true)
+            return
+        } catch {
+            Start-Sleep -Milliseconds 400
+        }
+    }
+    Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+}
+
 function Write-Step([string]$Message) {
     Write-Host ""
     Write-Host "=== $Message ==="
@@ -150,7 +163,7 @@ $VersionDir = Join-Path $OutputDir $Tag
 $AssetsDir = Join-Path $VersionDir 'assets'
 $WorkDir = Join-Path $VersionDir 'work'
 if (Test-Path -LiteralPath $VersionDir) {
-    Remove-Item -LiteralPath $VersionDir -Recurse -Force
+    Remove-Tree -Path $VersionDir
 }
 New-Item -ItemType Directory -Path $AssetsDir, $WorkDir -Force | Out-Null
 
