@@ -47,6 +47,68 @@ function Remove-Tree([string]$Path) {
     Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
 }
 
+function Resolve-7za {
+    $candidates = @()
+    try {
+        $resolved = & node -e "console.log(require('7zip-bin').path7za)" 2>$null
+        if ($LASTEXITCODE -eq 0 -and $resolved) { $candidates += $resolved.Trim() }
+    } catch {}
+    $pnpmRoot = Join-Path $Repo 'node_modules\.pnpm'
+    if (Test-Path -LiteralPath $pnpmRoot) {
+        Get-ChildItem -LiteralPath $pnpmRoot -Directory -Filter '7zip-bin@*' -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object {
+                $candidates += (Join-Path $_.FullName 'node_modules\7zip-bin\win\x64\7za.exe')
+            }
+    }
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) { return $candidate }
+    }
+    throw "7za.exe not found under node_modules; cannot bootstrap winCodeSign cache."
+}
+
+function Ensure-WinCodeSignCache {
+    $cacheBase = if ($env:ELECTRON_BUILDER_CACHE) {
+        $env:ELECTRON_BUILDER_CACHE
+    } else {
+        Join-Path $env:LOCALAPPDATA 'electron-builder\Cache'
+    }
+    $cacheRoot = Join-Path $cacheBase 'winCodeSign'
+    # app-builder's Go downloader caches DownloadWinCodeSign() under
+    # <cache>/winCodeSign/winCodeSign-2.6.0 and checks for that directory.
+    $finalDir = Join-Path $cacheRoot 'winCodeSign-2.6.0'
+    if ((Test-Path -LiteralPath (Join-Path $finalDir 'rcedit-x64.exe')) -and
+        (Test-Path -LiteralPath (Join-Path $finalDir 'rcedit-ia32.exe'))) {
+        return
+    }
+    Write-Host '[cache] bootstrapping winCodeSign-2.6.0 cache (avoiding darwin symlink extraction failure)'
+    New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
+
+    $archive = Join-Path $cacheRoot 'winCodeSign-2.6.0.7z'
+    if (-not (Test-Path -LiteralPath $archive) -or (Get-Item -LiteralPath $archive).Length -eq 0) {
+        $url = 'https://github.com/electron-userland/electron-builder-binaries/releases/download/winCodeSign-2.6.0/winCodeSign-2.6.0.7z'
+        $curlArgs = @('--silent', '--show-error', '--fail', '--location', '--retry', '3', '--max-time', '300', '--output', $archive)
+        if ($ProxyUrl) { $curlArgs = @('--proxy', $ProxyUrl) + $curlArgs }
+        $curlArgs += $url
+        & curl.exe @curlArgs
+        if ($LASTEXITCODE -ne 0) { throw "Failed to download winCodeSign-2.6.0.7z (curl exit $LASTEXITCODE)" }
+    }
+
+    $sevenZip = Resolve-7za
+    $tempDir = Join-Path $cacheRoot ("extract-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+    $extractOutput = & $sevenZip x -y -bd $archive "-o$tempDir" 2>&1
+    # 7za exits 2 because the archive contains two darwin symlinks that a
+    # non-elevated Windows user cannot create. rcedit and Windows tools are
+    # still extracted correctly.
+    if (-not (Test-Path -LiteralPath (Join-Path $tempDir 'rcedit-x64.exe'))) {
+        throw "winCodeSign extraction failed: $($extractOutput | Out-String)"
+    }
+    if (Test-Path -LiteralPath $finalDir) { Remove-Tree -Path $finalDir }
+    Move-Item -LiteralPath $tempDir -Destination $finalDir
+    Write-Host "[cache] winCodeSign-2.6.0 ready at $finalDir"
+}
+
 function Write-Step([string]$Message) {
     Write-Host ""
     Write-Host "=== $Message ==="
@@ -256,6 +318,8 @@ try {
             Write-Host '[pnpm] skipped dependency install (-SkipInstall)'
         }
 
+        Ensure-WinCodeSignCache
+
         $savedSign = $env:CSC_IDENTITY_AUTO_DISCOVERY
         $savedEpTime = $env:EP_GH_IGNORE_TIME
         try {
@@ -269,8 +333,7 @@ try {
                     --win --x64 --arm64 `
                     --publish never `
                     '-c.publish.owner=qiubin110-sys' `
-                    '-c.publish.repo=multica-cn' `
-                    '-c.toolsets.winCodeSign=1.1.0'
+                    '-c.publish.repo=multica-cn'
                 if ($LASTEXITCODE -ne 0) { throw "Desktop packaging failed (exit $LASTEXITCODE)" }
             } finally {
                 Pop-Location
