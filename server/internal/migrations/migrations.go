@@ -13,6 +13,11 @@ import (
 
 const maxSearchDepth = 4
 
+// CN migrations live in a sibling directory so they never share the upstream
+// numeric migration sequence. They are applied after every upstream migration
+// on the way up and rolled back before upstream migrations on the way down.
+const cnMigrationsDirName = "migrations_cn"
+
 var candidateLeaves = []string{
 	"migrations",
 	filepath.Join("server", "migrations"),
@@ -42,6 +47,28 @@ func ResolveDir() (string, error) {
 	return "", fmt.Errorf("migrations directory not found")
 }
 
+// ResolveCNDir returns the optional CN migration directory next to the
+// upstream migrations directory. CN migrations are intentionally not placed in
+// server/migrations because upstream owns that numeric sequence.
+func ResolveCNDir() (string, bool, error) {
+	dir, err := ResolveDir()
+	if err != nil {
+		return "", false, err
+	}
+	cnDir := filepath.Join(filepath.Dir(dir), cnMigrationsDirName)
+	info, err := os.Stat(cnDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if !info.IsDir() {
+		return "", false, nil
+	}
+	return cnDir, true, nil
+}
+
 func searchRoots() []string {
 	roots := []string{"."}
 	if exe, err := selfexec.Resolve(); err == nil {
@@ -51,7 +78,8 @@ func searchRoots() []string {
 }
 
 // Files returns the migration files for the given direction ("up" or "down")
-// in the order they apply (SortFiles).
+// in the order they apply. Up runs upstream migrations first and then CN
+// migrations; down reverses that so CN changes are rolled back first.
 func Files(direction string) ([]string, error) {
 	dir, err := ResolveDir()
 	if err != nil {
@@ -59,13 +87,29 @@ func Files(direction string) ([]string, error) {
 	}
 
 	suffix := "." + direction + ".sql"
-	files, err := filepath.Glob(filepath.Join(dir, "*"+suffix))
+	upstreamFiles, err := filepath.Glob(filepath.Join(dir, "*"+suffix))
 	if err != nil {
 		return nil, err
 	}
+	SortFiles(upstreamFiles, direction)
 
-	SortFiles(files, direction)
-	return files, nil
+	cnDir, ok, err := ResolveCNDir()
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return upstreamFiles, nil
+	}
+	cnFiles, err := filepath.Glob(filepath.Join(cnDir, "*"+suffix))
+	if err != nil {
+		return nil, err
+	}
+	sortCNFiles(cnFiles, direction)
+
+	if direction == "down" {
+		return append(cnFiles, upstreamFiles...), nil
+	}
+	return append(upstreamFiles, cnFiles...), nil
 }
 
 // SortFiles puts migration files in apply order: by numeric prefix, then by
@@ -99,6 +143,44 @@ func migrationFileLess(a, b string) bool {
 
 func numericPrefix(base string) (int, bool) {
 	prefix, _, ok := strings.Cut(base, "_")
+	if !ok {
+		return 0, false
+	}
+	number, err := strconv.Atoi(prefix)
+	return number, err == nil
+}
+
+func sortCNFiles(files []string, direction string) {
+	sort.SliceStable(files, func(i, j int) bool {
+		if direction == "down" {
+			return cnMigrationFileLess(files[j], files[i])
+		}
+		return cnMigrationFileLess(files[i], files[j])
+	})
+}
+
+func cnMigrationFileLess(a, b string) bool {
+	aBase, bBase := filepath.Base(a), filepath.Base(b)
+	aNumber, aOK := cnNumericPrefix(aBase)
+	bNumber, bOK := cnNumericPrefix(bBase)
+	switch {
+	case aOK && bOK && aNumber != bNumber:
+		return aNumber < bNumber
+	case aOK != bOK:
+		return aOK
+	}
+	return aBase < bBase
+}
+
+// cnNumericPrefix parses names such as cn_0001_runtime_profile...; CN
+// versions keep their cn_ prefix in schema_migrations, so they can never
+// collide with an upstream version string even if their numbers overlap.
+func cnNumericPrefix(base string) (int, bool) {
+	rest, ok := strings.CutPrefix(base, "cn_")
+	if !ok {
+		return 0, false
+	}
+	prefix, _, ok := strings.Cut(rest, "_")
 	if !ok {
 		return 0, false
 	}

@@ -1,5 +1,5 @@
--- Expand the current whitelist without scanning historical rows. Replacing
--- both parts in one ALTER keeps the constraint present atomically.
+-- Disable CN-only runtime profiles before downgrading; retain historical rows.
+-- Restrict future writes without scanning existing rows.
 ALTER TABLE runtime_profile
     DROP CONSTRAINT IF EXISTS runtime_profile_protocol_family_check,
     ADD CONSTRAINT runtime_profile_protocol_family_check
@@ -24,7 +24,6 @@ ALTER TABLE runtime_profile
         'traecli',
         'deveco',
         'grok',
-        'doubao',
         'qwen',
         'qwenpaw',
         'mcode',

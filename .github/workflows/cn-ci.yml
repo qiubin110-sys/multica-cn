@@ -37,8 +37,14 @@ jobs:
       - name: Build server
         run: go build -o /tmp/multica-server ./cmd/server
 
+      - name: Build migrate
+        run: go build -o /tmp/multica-migrate ./cmd/migrate
+
       - name: Compile modified test packages
-        run: go test -run '^$' ./internal/vpnconfig ./pkg/agent ./internal/daemon ./internal/handler
+        run: go test -run '^$' ./internal/migrations ./internal/vpnconfig ./pkg/agent ./internal/daemon ./internal/handler
+
+      - name: Test migrations channels
+        run: go test -count=1 ./internal/migrations
 
       - name: Test VPN config
         run: go test -count=1 ./internal/vpnconfig

@@ -47,7 +47,7 @@
    ```
 
 3. 解决冲突，重点关注：
-   - `server/migrations/` 迁移编号
+   - `server/migrations/` 上游迁移编号；CN 专属迁移只放 `server/migrations_cn/`，不要再写入 `server/migrations/`
    - `packages/core/api/*`
    - `packages/views/locales/*`
    - `server/cmd/server/router.go`
@@ -60,6 +60,8 @@
    # 后端
    cd server
    go build ./cmd/server
+   go build ./cmd/migrate
+   go test -count=1 ./internal/migrations
    go test -count=1 ./internal/vpnconfig
    go test -count=1 ./pkg/agent -run 'Test(Doubao|ParseDoubao|FormatDoubao|Workbuddy|WorkBuddy|ParseWorkbuddy|NormalizeWorkBuddy|ProviderModelMetadata|.*RateLimit)'
    go test -count=1 ./internal/daemon -run 'Test(VpnGate|StartupMayProceedWithoutRuntimes|DurationUntilNextLocalMidnight|ParseDshModelCatalogFrame|ProbeDshModelCatalog|ParseCodexLoginStatus|ParseGrokModelsOutput|ParseAntigravityModelsOutput|ParseMuseUsageOutput|OutputMentionsAuthFailure)'
@@ -75,6 +77,14 @@
 5. 合并回 `multica-cn`，推送并等待 GitHub CN CI 通过。
 6. 更新 `.github/upstream-sync.json` 的 `commit`、`release_tag`、`synced_at`。
 7. 推送 `multica-cn` 到 fork；如果同步过程中有值得记录的变更，在发布说明中列清楚。
+
+## CN 数据库迁移通道
+
+- 上游迁移固定放 `server/migrations/`，数字编号由上游维护；CN 专属迁移独立放 `server/migrations_cn/`，避免同步上游时撞号。
+- CN 迁移命名固定为 `cn_0001_<描述>.up.sql` / `cn_0001_<描述>.down.sql`，编号由 CN 自己递增，`schema_migrations.version` 保留 `cn_` 前缀，和上游版本字符串天然隔离。
+- 执行顺序：`up` 先跑完上游迁移再跑 CN 迁移；`down` 先回滚 CN 迁移再回滚上游迁移。server readiness 会同时检查两条通道的版本。
+- 旧 CN 迁移 `1059_runtime_profile_add_doubao` / `1060_runtime_profile_add_workbuddy` 已合并为 `cn_0001_runtime_profile_add_doubao_workbuddy`；已部署库升级时会重新执行一次幂等约束迁移，旧的 `schema_migrations` 记录保留但不再作为必需版本。
+- 同步上游时仍需检查上游是否修改了 `runtime_profile_protocol_family_check` 等共享约束；如有变化，在新的 CN 迁移里按最新上游白名单重新追加 CN 运行时。
 
 ## 日常反馈处理
 

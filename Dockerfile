@@ -50,6 +50,7 @@ COPY --from=builder /src/server/bin/agent_secrets .
 COPY --from=builder /src/server/bin/rekey_secrets .
 COPY --from=builder /src/server/bin/reset_two_factor .
 COPY server/migrations/ ./migrations/
+COPY server/migrations_cn/ ./migrations_cn/
 COPY LICENSE NOTICE ./
 # /app is the server root (/app/server is the server binary), so the ee
 # LICENSE sits at ee/LICENSE, as it does under server/ in the repository.
