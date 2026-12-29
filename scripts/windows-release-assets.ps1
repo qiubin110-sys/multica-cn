@@ -269,7 +269,8 @@ try {
                     --win --x64 --arm64 `
                     --publish never `
                     '-c.publish.owner=qiubin110-sys' `
-                    '-c.publish.repo=multica-cn'
+                    '-c.publish.repo=multica-cn' `
+                    '-c.toolsets.winCodeSign=1.1.0'
                 if ($LASTEXITCODE -ne 0) { throw "Desktop packaging failed (exit $LASTEXITCODE)" }
             } finally {
                 Pop-Location
