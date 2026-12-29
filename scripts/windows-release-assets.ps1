@@ -77,36 +77,67 @@ function Ensure-WinCodeSignCache {
     # app-builder's Go downloader caches DownloadWinCodeSign() under
     # <cache>/winCodeSign/winCodeSign-2.6.0 and checks for that directory.
     $finalDir = Join-Path $cacheRoot 'winCodeSign-2.6.0'
-    if ((Test-Path -LiteralPath (Join-Path $finalDir 'rcedit-x64.exe')) -and
-        (Test-Path -LiteralPath (Join-Path $finalDir 'rcedit-ia32.exe'))) {
-        return
-    }
-    Write-Host '[cache] bootstrapping winCodeSign-2.6.0 cache (avoiding darwin symlink extraction failure)'
-    New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
+    $legacyReady = (Test-Path -LiteralPath (Join-Path $finalDir 'rcedit-x64.exe')) -and
+        (Test-Path -LiteralPath (Join-Path $finalDir 'rcedit-ia32.exe'))
+    if (-not $legacyReady) {
+        Write-Host '[cache] bootstrapping winCodeSign-2.6.0 cache (avoiding darwin symlink extraction failure)'
+        New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
 
-    $archive = Join-Path $cacheRoot 'winCodeSign-2.6.0.7z'
-    if (-not (Test-Path -LiteralPath $archive) -or (Get-Item -LiteralPath $archive).Length -eq 0) {
-        $url = 'https://github.com/electron-userland/electron-builder-binaries/releases/download/winCodeSign-2.6.0/winCodeSign-2.6.0.7z'
-        $curlArgs = @('--silent', '--show-error', '--fail', '--location', '--retry', '3', '--max-time', '300', '--output', $archive)
-        if ($ProxyUrl) { $curlArgs = @('--proxy', $ProxyUrl) + $curlArgs }
-        $curlArgs += $url
-        & curl.exe @curlArgs
-        if ($LASTEXITCODE -ne 0) { throw "Failed to download winCodeSign-2.6.0.7z (curl exit $LASTEXITCODE)" }
+        $archive = Join-Path $cacheRoot 'winCodeSign-2.6.0.7z'
+        if (-not (Test-Path -LiteralPath $archive) -or (Get-Item -LiteralPath $archive).Length -eq 0) {
+            $url = 'https://github.com/electron-userland/electron-builder-binaries/releases/download/winCodeSign-2.6.0/winCodeSign-2.6.0.7z'
+            $curlArgs = @('--silent', '--show-error', '--fail', '--location', '--retry', '3', '--max-time', '300', '--output', $archive)
+            if ($ProxyUrl) { $curlArgs = @('--proxy', $ProxyUrl) + $curlArgs }
+            $curlArgs += $url
+            & curl.exe @curlArgs
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download winCodeSign-2.6.0.7z (curl exit $LASTEXITCODE)" }
+        }
+
+        $sevenZip = Resolve-7za
+        $tempDir = Join-Path $cacheRoot ("extract-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+        $extractOutput = & $sevenZip x -y -bd $archive "-o$tempDir" 2>&1
+        # 7za exits 2 because the archive contains two darwin symlinks that a
+        # non-elevated Windows user cannot create. rcedit and Windows tools are
+        # still extracted correctly.
+        if (-not (Test-Path -LiteralPath (Join-Path $tempDir 'rcedit-x64.exe'))) {
+            throw "winCodeSign extraction failed: $($extractOutput | Out-String)"
+        }
+        if (Test-Path -LiteralPath $finalDir) { Remove-Tree -Path $finalDir }
+        Move-Item -LiteralPath $tempDir -Destination $finalDir
+        Write-Host "[cache] winCodeSign-2.6.0 ready at $finalDir"
     }
 
-    $sevenZip = Resolve-7za
-    $tempDir = Join-Path $cacheRoot ("extract-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
-    New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
-    $extractOutput = & $sevenZip x -y -bd $archive "-o$tempDir" 2>&1
-    # 7za exits 2 because the archive contains two darwin symlinks that a
-    # non-elevated Windows user cannot create. rcedit and Windows tools are
-    # still extracted correctly.
-    if (-not (Test-Path -LiteralPath (Join-Path $tempDir 'rcedit-x64.exe'))) {
-        throw "winCodeSign extraction failed: $($extractOutput | Out-String)"
+    # Legacy rcedit 1.x cannot rewrite resources on Electron's Windows ARM64
+    # executable ("Unable to commit changes"). electron-builder ships rcedit
+    # 2.0.0 as a separate zip; swap it into the cache used by app-builder.
+    $rceditMarker = Join-Path $cacheRoot 'rcedit-2.0.0.complete'
+    if (-not (Test-Path -LiteralPath $rceditMarker)) {
+        Write-Host '[cache] upgrading rcedit to 2.0.0 for Windows ARM64 resource editing'
+        $rceditZip = Join-Path $cacheRoot 'rcedit-windows-2_0_0.zip'
+        if (-not (Test-Path -LiteralPath $rceditZip) -or (Get-Item -LiteralPath $rceditZip).Length -eq 0) {
+            $url = 'https://github.com/electron-userland/electron-builder-binaries/releases/download/win-codesign@1.1.0/rcedit-windows-2_0_0.zip'
+            $curlArgs = @('--silent', '--show-error', '--fail', '--location', '--retry', '3', '--max-time', '300', '--output', $rceditZip)
+            if ($ProxyUrl) { $curlArgs = @('--proxy', $ProxyUrl) + $curlArgs }
+            $curlArgs += $url
+            & curl.exe @curlArgs
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download rcedit-windows-2_0_0.zip (curl exit $LASTEXITCODE)" }
+        }
+        $sevenZip = Resolve-7za
+        $rceditTemp = Join-Path $cacheRoot ("rcedit-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Path $rceditTemp -Force | Out-Null
+        & $sevenZip x -y -bd $rceditZip "-o$rceditTemp" | Out-Null
+        $newX64 = Join-Path $rceditTemp 'rcedit-x64.exe'
+        $newX86 = Join-Path $rceditTemp 'rcedit-x86.exe'
+        if (-not (Test-Path -LiteralPath $newX64) -or -not (Test-Path -LiteralPath $newX86)) {
+            throw "rcedit 2.0.0 archive did not contain rcedit-x64.exe and rcedit-x86.exe"
+        }
+        Copy-Item -LiteralPath $newX64 -Destination (Join-Path $finalDir 'rcedit-x64.exe') -Force
+        Copy-Item -LiteralPath $newX86 -Destination (Join-Path $finalDir 'rcedit-ia32.exe') -Force
+        Set-Content -LiteralPath $rceditMarker -Value 'rcedit 2.0.0' -Encoding ascii
+        Remove-Tree -Path $rceditTemp
+        Write-Host '[cache] rcedit 2.0.0 installed in winCodeSign cache'
     }
-    if (Test-Path -LiteralPath $finalDir) { Remove-Tree -Path $finalDir }
-    Move-Item -LiteralPath $tempDir -Destination $finalDir
-    Write-Host "[cache] winCodeSign-2.6.0 ready at $finalDir"
 }
 
 function Write-Step([string]$Message) {
