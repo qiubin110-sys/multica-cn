@@ -33,20 +33,21 @@ import (
 // agent on this runtime must inherit to enter a compatible mode.
 
 type RuntimeProfileResponse struct {
-	ID             string   `json:"id"`
-	WorkspaceID    string   `json:"workspace_id"`
-	DaemonID       *string  `json:"daemon_id"`
-	DisplayName    string   `json:"display_name"`
-	ProtocolFamily string   `json:"protocol_family"`
-	RuntimeType    string   `json:"runtime_type"`
-	CommandName    string   `json:"command_name"`
-	Description    *string  `json:"description"`
-	FixedArgs      []string `json:"fixed_args"`
-	Visibility     string   `json:"visibility"`
-	CreatedBy      *string  `json:"created_by"`
-	Enabled        bool     `json:"enabled"`
-	CreatedAt      string   `json:"created_at"`
-	UpdatedAt      string   `json:"updated_at"`
+	ID             string                      `json:"id"`
+	WorkspaceID    string                      `json:"workspace_id"`
+	DaemonID       *string                     `json:"daemon_id"`
+	DisplayName    string                      `json:"display_name"`
+	ProtocolFamily string                      `json:"protocol_family"`
+	RuntimeType    string                      `json:"runtime_type"`
+	CommandName    string                      `json:"command_name"`
+	Description    *string                     `json:"description"`
+	FixedArgs      []string                    `json:"fixed_args"`
+	Visibility     string                      `json:"visibility"`
+	CreatedBy      *string                     `json:"created_by"`
+	Enabled        bool                        `json:"enabled"`
+	CreatedAt      string                      `json:"created_at"`
+	UpdatedAt      string                      `json:"updated_at"`
+	BYOK           *RuntimeProfileBYOKResponse `json:"byok,omitempty"`
 }
 
 func runtimeProfileToResponse(p db.RuntimeProfile) RuntimeProfileResponse {
@@ -133,6 +134,16 @@ type createRuntimeProfileRequest struct {
 	Description    *string  `json:"description"`
 	FixedArgs      []string `json:"fixed_args"`
 	Enabled        *bool    `json:"enabled"`
+
+	// BYOK fields (openai_compatible only). api_key is write-only.
+	BaseURL         string   `json:"base_url"`
+	APIKey          string   `json:"api_key"`
+	DefaultModel    string   `json:"default_model"`
+	ModelAllowlist  []string `json:"model_allowlist"`
+	MaxOutputTokens int      `json:"max_output_tokens"`
+	TimeoutSec      int      `json:"timeout_sec"`
+	CapabilityLevel string   `json:"capability_level"`
+	AllowPrivate    bool     `json:"allow_private"`
 }
 
 // CreateRuntimeProfile creates a machine-bound runtime profile. Admin-gated by the
@@ -181,13 +192,25 @@ func (h *Handler) CreateRuntimeProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.ProtocolFamily = family
-	if req.CommandName == "" {
-		writeError(w, http.StatusBadRequest, "command_name is required")
-		return
-	}
-	if err := validateRuntimeProfileCommandName(req.CommandName); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+	isBYOK := family == openAICompatibleFamily
+	if isBYOK {
+		if req.CommandName != "" {
+			writeError(w, http.StatusBadRequest, "command_name must be empty for openai_compatible runtime")
+			return
+		}
+		if len(req.FixedArgs) > 0 {
+			writeError(w, http.StatusBadRequest, "fixed_args are not supported for openai_compatible runtime")
+			return
+		}
+	} else {
+		if req.CommandName == "" {
+			writeError(w, http.StatusBadRequest, "command_name is required")
+			return
+		}
+		if err := validateRuntimeProfileCommandName(req.CommandName); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	fixedArgs, err := marshalFixedArgs(req.FixedArgs)
 	if err != nil {
@@ -249,12 +272,20 @@ func (h *Handler) CreateRuntimeProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	profileID := uuidToString(profile.ID)
+	if isBYOK {
+		if _, ok := h.handleBYOKCreate(w, r, req, wsUUID, profile.ID); !ok {
+			// Do not leave a half-created profile behind when validation or
+			// key encryption fails.
+			_ = h.Queries.DeleteRuntimeProfile(r.Context(), db.DeleteRuntimeProfileParams{ID: profile.ID, WorkspaceID: wsUUID})
+			return
+		}
+	}
 	h.requestDaemonRuntimeProfileRefresh(wsID, profileID)
 	h.publish(protocol.EventDaemonRegister, wsID, "member", uuidToString(member.UserID), map[string]any{
 		"runtime_profile_id": profileID,
 	})
 
-	writeJSON(w, http.StatusCreated, runtimeProfileToResponse(profile))
+	writeJSON(w, http.StatusCreated, h.runtimeProfileResponseWithBYOK(r, profile))
 }
 
 // ListRuntimeProfiles returns every runtime profile in the workspace.
@@ -276,7 +307,7 @@ func (h *Handler) ListRuntimeProfiles(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := make([]RuntimeProfileResponse, len(profiles))
 	for i, p := range profiles {
-		resp[i] = runtimeProfileToResponse(p)
+		resp[i] = h.runtimeProfileResponseWithBYOK(r, p)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runtime_profiles": resp})
 }
@@ -304,7 +335,7 @@ func (h *Handler) GetRuntimeProfile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "runtime profile not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, runtimeProfileToResponse(profile))
+	writeJSON(w, http.StatusOK, h.runtimeProfileResponseWithBYOK(r, profile))
 }
 
 type updateRuntimeProfileRequest struct {
@@ -316,6 +347,17 @@ type updateRuntimeProfileRequest struct {
 	Description    *string   `json:"description"`
 	FixedArgs      *[]string `json:"fixed_args"`
 	Enabled        *bool     `json:"enabled"`
+
+	// BYOK fields (openai_compatible only). api_key is write-only; when nil the
+	// stored key is kept unless base_url changes (which requires re-entry).
+	BaseURL         *string   `json:"base_url"`
+	APIKey          *string   `json:"api_key"`
+	DefaultModel    *string   `json:"default_model"`
+	ModelAllowlist  *[]string `json:"model_allowlist"`
+	MaxOutputTokens *int      `json:"max_output_tokens"`
+	TimeoutSec      *int      `json:"timeout_sec"`
+	CapabilityLevel *string   `json:"capability_level"`
+	AllowPrivate    *bool     `json:"allow_private"`
 }
 
 // UpdateRuntimeProfile applies a partial update. runtime_type and protocol_family are immutable
@@ -347,6 +389,20 @@ func (h *Handler) UpdateRuntimeProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	existingProfile, err := h.Queries.GetRuntimeProfileForWorkspace(r.Context(), db.GetRuntimeProfileForWorkspaceParams{
+		ID:          profileUUID,
+		WorkspaceID: wsUUID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "runtime profile not found")
+		} else {
+			writeError(w, http.StatusInternalServerError, "failed to load runtime profile")
+		}
+		return
+	}
+	isBYOK := existingProfile.ProtocolFamily == openAICompatibleFamily || existingProfile.RuntimeType == openAICompatibleFamily
+
 	params := db.UpdateRuntimeProfileParams{ID: profileUUID, WorkspaceID: wsUUID}
 	if req.DisplayName != nil {
 		name := strings.TrimSpace(*req.DisplayName)
@@ -358,16 +414,27 @@ func (h *Handler) UpdateRuntimeProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.CommandName != nil {
 		cmd := strings.TrimSpace(*req.CommandName)
-		if err := validateRuntimeProfileCommandName(cmd); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
+		if isBYOK {
+			if cmd != "" {
+				writeError(w, http.StatusBadRequest, "command_name must be empty for openai_compatible runtime")
+				return
+			}
+		} else {
+			if err := validateRuntimeProfileCommandName(cmd); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			params.CommandName = strToText(cmd)
 		}
-		params.CommandName = strToText(cmd)
 	}
 	if req.Description != nil {
 		params.Description = ptrToText(req.Description)
 	}
 	if req.FixedArgs != nil {
+		if isBYOK && len(*req.FixedArgs) > 0 {
+			writeError(w, http.StatusBadRequest, "fixed_args are not supported for openai_compatible runtime")
+			return
+		}
 		fixedArgs, err := marshalFixedArgs(*req.FixedArgs)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -380,7 +447,6 @@ func (h *Handler) UpdateRuntimeProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var profile db.RuntimeProfile
-	var err error
 	var binding profileMachineBindingResult
 	if req.DaemonID != nil {
 		machine := strings.TrimSpace(*req.DaemonID)
@@ -417,6 +483,11 @@ func (h *Handler) UpdateRuntimeProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	profileID := uuidToString(profile.ID)
+	if isBYOK {
+		if _, ok := h.handleBYOKUpdate(w, r, req, wsUUID, profile.ID); !ok {
+			return
+		}
+	}
 	for _, runtime := range binding.removed {
 		h.NotifyRuntimeGone(uuidToString(runtime.ID))
 	}
@@ -428,7 +499,7 @@ func (h *Handler) UpdateRuntimeProfile(w http.ResponseWriter, r *http.Request) {
 		"runtime_profile_id": profileID,
 	})
 
-	writeJSON(w, http.StatusOK, runtimeProfileToResponse(profile))
+	writeJSON(w, http.StatusOK, h.runtimeProfileResponseWithBYOK(r, profile))
 }
 
 // maxNamedBlockingAgents caps how many agents the refusal spells out before it
@@ -690,6 +761,14 @@ func (h *Handler) DeleteRuntimeProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !profileMissing {
+		if err := qtx.DeleteRuntimeProfileBYOK(r.Context(), db.DeleteRuntimeProfileBYOKParams{
+			ProfileID:   profileUUID,
+			WorkspaceID: wsUUID,
+		}); err != nil {
+			slog.Error("DeleteRuntimeProfileBYOK failed", "error", err, "profile_id", uuidToString(profileUUID))
+			writeError(w, http.StatusInternalServerError, "failed to clean up runtime profile secrets")
+			return
+		}
 		if err := qtx.DeleteRuntimeProfile(r.Context(), db.DeleteRuntimeProfileParams{
 			ID:          profileUUID,
 			WorkspaceID: wsUUID,
@@ -788,7 +867,7 @@ func (h *Handler) DaemonListRuntimeProfiles(w http.ResponseWriter, r *http.Reque
 	}
 	resp := make([]RuntimeProfileResponse, len(profiles))
 	for i, p := range profiles {
-		resp[i] = runtimeProfileToResponse(p)
+		resp[i] = h.runtimeProfileResponseWithBYOK(r, p)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"workspace_id":     workspaceID,

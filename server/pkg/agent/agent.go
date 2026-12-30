@@ -514,6 +514,9 @@ type Config struct {
 	// Command boundary applies it to every process the package spawns, task
 	// launches and CLI probes alike. Backends never read it directly.
 	LaunchPrefix []string
+	// OpenAICompatible carries the BYOK endpoint configuration for the
+	// openai_compatible runtime. APIKey is decrypted in memory and never logged.
+	OpenAICompatible *OpenAICompatibleConfig
 	// WarmPool optionally enables warm provider process reuse across turns of
 	// the same conversation for supported backends (Codex, Claude Code). Nil
 	// disables pooling and preserves one-process-per-turn behavior.
@@ -574,6 +577,7 @@ var SupportedTypes = []string{
 	"museapp",
 	"zcode",
 	"workbuddy",
+	"openai_compatible",
 }
 
 // IsSupportedType reports whether agentType is in the SupportedTypes whitelist.
@@ -697,6 +701,8 @@ func New(agentType string, cfg Config) (Backend, error) {
 		return &museappBackend{cfg: cfg}, nil
 	case "zcode":
 		return &zcodeBackend{cfg: cfg}, nil
+	case "openai_compatible":
+		return &openaiCompatibleBackend{cfg: cfg}, nil
 	default:
 		return nil, fmt.Errorf("unknown agent type: %q (supported: %s)", agentType, strings.Join(SupportedTypes, ", "))
 	}
@@ -719,39 +725,40 @@ func DetectVersion(ctx context.Context, cmd Command) (string, error) {
 // environment variables are deliberately omitted so the string is a hint
 // about *what* users are extending, not a dump of the full command line.
 var launchHeaders = map[string]string{
-	"antigravity": "agy (stream-json)",
-	"claude":      "claude (stream-json)",
-	"codebuddy":   "codebuddy (stream-json)",
-	"workbuddy":   "workbuddy (stream-json)",
-	"codex":       "codex app-server",
-	"copilot":     "copilot (json)",
-	"cursor":      "cursor-agent (stream-json)",
-	"codearts":    "codearts run (json)",
-	"deveco":      "deveco run (json)",
-	"hermes":      "hermes acp",
-	"kimi":        "kimi acp",
-	"reasonix":    "reasonix acp",
-	"dsh":         "dsh --profile multica (stdio)",
-	"kiro":        "kiro-cli acp",
-	"openclaw":    "openclaw agent (json)",
-	"opencode":    "opencode run (json)",
-	"pi":          "pi (json mode)",
-	"qoder":       "qodercli --acp",
-	"qoderclicn":  "qoderclicn --acp",
-	"traecli":     "traecli acp serve",
-	"grok":        "grok agent stdio",
-	"doubao":      "doubao acp serve",
-	"qwen":        "qwen -p (stream-json)",
-	"qwenpaw":     "qwenpaw acp",
-	"droid":       "droid exec (stream-json)",
-	"amp":         "amp --execute (stream-json)",
-	"dim":         "dim acp",
-	"devin":       "devin acp",
-	"mcode":       "mcode acp",
-	"muse":        "muse serve (msp)",
-	"zeroclaw":    "zeroclaw acp",
-	"museapp":     "museapp (remote receptionist)",
-	"zcode":       "zcode app-server",
+	"antigravity":       "agy (stream-json)",
+	"claude":            "claude (stream-json)",
+	"codebuddy":         "codebuddy (stream-json)",
+	"workbuddy":         "workbuddy (stream-json)",
+	"codex":             "codex app-server",
+	"copilot":           "copilot (json)",
+	"cursor":            "cursor-agent (stream-json)",
+	"codearts":          "codearts run (json)",
+	"deveco":            "deveco run (json)",
+	"hermes":            "hermes acp",
+	"kimi":              "kimi acp",
+	"reasonix":          "reasonix acp",
+	"dsh":               "dsh --profile multica (stdio)",
+	"kiro":              "kiro-cli acp",
+	"openclaw":          "openclaw agent (json)",
+	"opencode":          "opencode run (json)",
+	"pi":                "pi (json mode)",
+	"qoder":             "qodercli --acp",
+	"qoderclicn":        "qoderclicn --acp",
+	"traecli":           "traecli acp serve",
+	"grok":              "grok agent stdio",
+	"doubao":            "doubao acp serve",
+	"qwen":              "qwen -p (stream-json)",
+	"qwenpaw":           "qwenpaw acp",
+	"droid":             "droid exec (stream-json)",
+	"amp":               "amp --execute (stream-json)",
+	"dim":               "dim acp",
+	"devin":             "devin acp",
+	"mcode":             "mcode acp",
+	"muse":              "muse serve (msp)",
+	"zeroclaw":          "zeroclaw acp",
+	"museapp":           "museapp (remote receptionist)",
+	"zcode":             "zcode app-server",
+	"openai_compatible": "openai-compatible (BYOK chat/completions)",
 }
 
 // LaunchHeader returns the user-visible launch skeleton for agentType, or an

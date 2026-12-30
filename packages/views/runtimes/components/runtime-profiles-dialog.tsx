@@ -786,14 +786,27 @@ function ProfileDetailsForm({
     [runtimes, t],
   );
   const [bindingMachine, setBindingMachine] = useState("");
+  const isBYOK = family === "openai_compatible";
 
   const [values, setValues] = useState<ProfileFormValues>({
     displayName: profile?.display_name ?? "",
-    commandLine: profile
-      ? formatCommandLine(profile.command_name, profile.fixed_args)
-      : "",
+    commandLine:
+      profile && !isBYOK
+        ? formatCommandLine(profile.command_name, profile.fixed_args)
+        : "",
     description: profile?.description ?? "",
   });
+  const [byok, setByok] = useState({
+    baseUrl: profile?.byok?.base_url ?? "",
+    apiKey: "",
+    defaultModel: profile?.byok?.default_model ?? "",
+    models: (profile?.byok?.model_allowlist ?? []).join(", "),
+    maxOutputTokens: profile?.byok?.max_output_tokens ?? 4096,
+    timeoutSec: profile?.byok?.timeout_sec ?? 600,
+    capabilityLevel: profile?.byok?.capability_level ?? ("L1" as "L0" | "L1"),
+    allowPrivate: profile?.byok?.allow_private ?? false,
+  });
+  const [byokError, setByokError] = useState<string | null>(null);
   const [errors, setErrors] = useState<ProfileFormErrorField[]>([]);
   // Server-side error surfaced under the display-name field (duplicate) or
   // as a generic banner.
@@ -813,18 +826,58 @@ function ProfileDetailsForm({
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setFormError(null);
+    setByokError(null);
     setDuplicateName(false);
-    const validationErrors = validateProfileForm(values);
-    if (!validationErrors.includes("commandLine") && !parsedCommand.ok) {
+    const validationErrors = validateProfileForm(
+      isBYOK ? { ...values, commandLine: "byok" } : values,
+    );
+    if (!isBYOK && !validationErrors.includes("commandLine") && !parsedCommand.ok) {
       validationErrors.push("commandLine");
     }
     setErrors(validationErrors);
+    if (isBYOK) {
+      if (!byok.baseUrl.trim() || !byok.defaultModel.trim()) {
+        setByokError("Base URL and default model are required.");
+        return;
+      }
+      if (mode === "create" && !byok.apiKey.trim()) {
+        setByokError("API key is required when creating a BYOK runtime.");
+        return;
+      }
+      if (
+        mode === "edit" &&
+        profile?.byok &&
+        byok.baseUrl.trim().replace(/\/+$/, "") !==
+          profile.byok.base_url.replace(/\/+$/, "") &&
+        !byok.apiKey.trim()
+      ) {
+        setByokError("Changing Base URL requires re-entering the API key.");
+        return;
+      }
+    }
     if (validationErrors.length > 0) return;
-    if (!parsedCommand.ok) return;
+    if (!isBYOK && !parsedCommand.ok) return;
 
     const description = values.description.trim();
-    const commandName = parsedCommand.commandName;
-    const fixedArgs = parsedCommand.fixedArgs;
+    const commandName =
+      !isBYOK && parsedCommand.ok ? parsedCommand.commandName : "";
+    const fixedArgs = !isBYOK && parsedCommand.ok ? parsedCommand.fixedArgs : [];
+    const allowlist = byok.models
+      .split(/[,\n]/)
+      .map((m) => m.trim())
+      .filter(Boolean);
+    const byokPayload = isBYOK
+      ? {
+          base_url: byok.baseUrl.trim(),
+          ...(byok.apiKey.trim() ? { api_key: byok.apiKey.trim() } : {}),
+          default_model: byok.defaultModel.trim(),
+          ...(allowlist.length > 0 ? { model_allowlist: allowlist } : {}),
+          max_output_tokens: Number(byok.maxOutputTokens) || 4096,
+          timeout_sec: Number(byok.timeoutSec) || 600,
+          capability_level: byok.capabilityLevel,
+          allow_private: byok.allowPrivate,
+        }
+      : {};
 
     try {
       if (mode === "create") {
@@ -834,6 +887,7 @@ function ProfileDetailsForm({
           runtime_type: family,
           command_name: commandName,
           fixed_args: fixedArgs,
+          ...byokPayload,
           ...(description ? { description } : {}),
         });
         toast.success(t(($) => $.profiles.form.toast_created));
@@ -846,6 +900,7 @@ function ProfileDetailsForm({
             display_name: values.displayName.trim(),
             command_name: commandName,
             fixed_args: fixedArgs,
+            ...byokPayload,
             description: description ? description : null,
           },
         });
@@ -1003,56 +1058,187 @@ function ProfileDetailsForm({
           )}
         </div>
 
-        <div className="space-y-1.5">
-          <Label
-            htmlFor={`${idPrefix}-command`}
-            className="text-caption text-muted-foreground"
-          >
-            {t(($) => $.profiles.form.command_name_label)}
-          </Label>
-          <Input
-            id={`${idPrefix}-command`}
-            name="command"
-            autoComplete="off"
-            spellCheck={false}
-            value={values.commandLine}
-            onChange={(e) => setField("commandLine", e.target.value)}
-            placeholder={t(($) => $.profiles.form.command_name_placeholder)}
-            aria-invalid={hasError("commandLine")}
-            aria-describedby={
-              hasError("commandLine") ? `${idPrefix}-command-error` : undefined
-            }
-            className="h-9 font-mono text-body"
-          />
-          {commandError && (
-            <p id={`${idPrefix}-command-error`} className="text-caption text-destructive">
-              {commandError}
-            </p>
-          )}
-          {parsedCommand.ok && (
-            <div className="space-y-1 rounded-md border bg-muted/20 px-3 py-2 text-micro text-muted-foreground">
-              <div className="flex min-w-0 gap-1">
-                <span>{t(($) => $.profiles.form.command_preview_executable)}</span>
-                <span className="truncate font-mono text-foreground">
-                  {parsedCommand.commandName}
-                </span>
-              </div>
-              {parsedCommand.fixedArgs.length > 0 && (
-                <div className="flex min-w-0 flex-wrap gap-1">
-                  <span>{t(($) => $.profiles.form.command_preview_args)}</span>
-                  {parsedCommand.fixedArgs.map((arg, index) => (
-                    <span
-                      key={`${arg}-${index}`}
-                      className="rounded-xs bg-background px-1 font-mono text-foreground"
-                    >
-                      {arg}
-                    </span>
-                  ))}
+        {!isBYOK && (
+          <div className="space-y-1.5">
+            <Label
+              htmlFor={`${idPrefix}-command`}
+              className="text-caption text-muted-foreground"
+            >
+              {t(($) => $.profiles.form.command_name_label)}
+            </Label>
+            <Input
+              id={`${idPrefix}-command`}
+              name="command"
+              autoComplete="off"
+              spellCheck={false}
+              value={values.commandLine}
+              onChange={(e) => setField("commandLine", e.target.value)}
+              placeholder={t(($) => $.profiles.form.command_name_placeholder)}
+              aria-invalid={hasError("commandLine")}
+              aria-describedby={
+                hasError("commandLine") ? `${idPrefix}-command-error` : undefined
+              }
+              className="h-9 font-mono text-body"
+            />
+            {commandError && (
+              <p id={`${idPrefix}-command-error`} className="text-caption text-destructive">
+                {commandError}
+              </p>
+            )}
+            {parsedCommand.ok && (
+              <div className="space-y-1 rounded-md border bg-muted/20 px-3 py-2 text-micro text-muted-foreground">
+                <div className="flex min-w-0 gap-1">
+                  <span>{t(($) => $.profiles.form.command_preview_executable)}</span>
+                  <span className="truncate font-mono text-foreground">
+                    {parsedCommand.commandName}
+                  </span>
                 </div>
-              )}
+                {parsedCommand.fixedArgs.length > 0 && (
+                  <div className="flex min-w-0 flex-wrap gap-1">
+                    <span>{t(($) => $.profiles.form.command_preview_args)}</span>
+                    {parsedCommand.fixedArgs.map((arg, index) => (
+                      <span
+                        key={`${arg}-${index}`}
+                        className="rounded-xs bg-background px-1 font-mono text-foreground"
+                      >
+                        {arg}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {isBYOK && (
+          <div className="space-y-4 rounded-md border bg-muted/20 p-3">
+            <div className="space-y-1.5">
+              <Label htmlFor={`${idPrefix}-byok-base-url`} className="text-caption text-muted-foreground">
+                Base URL (API prefix, e.g. https://host/api/v1)
+              </Label>
+              <Input
+                id={`${idPrefix}-byok-base-url`}
+                autoComplete="off"
+                spellCheck={false}
+                value={byok.baseUrl}
+                onChange={(e) => setByok((p) => ({ ...p, baseUrl: e.target.value }))}
+                placeholder="https://api.example.com/v1"
+                className="h-9 font-mono text-body"
+              />
             </div>
-          )}
-        </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${idPrefix}-byok-api-key`} className="text-caption text-muted-foreground">
+                API Key {mode === "edit" && profile?.byok?.has_api_key
+                  ? `(stored ••••${profile.byok.api_key_last4}; leave blank to keep)`
+                  : "(write-only, never shown again)"}
+              </Label>
+              <Input
+                id={`${idPrefix}-byok-api-key`}
+                type="password"
+                autoComplete="new-password"
+                spellCheck={false}
+                value={byok.apiKey}
+                onChange={(e) => setByok((p) => ({ ...p, apiKey: e.target.value }))}
+                placeholder={mode === "edit" ? "Leave blank to keep current key" : "sk-..."}
+                className="h-9 font-mono text-body"
+              />
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-byok-model`} className="text-caption text-muted-foreground">
+                  Default model
+                </Label>
+                <Input
+                  id={`${idPrefix}-byok-model`}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={byok.defaultModel}
+                  onChange={(e) => setByok((p) => ({ ...p, defaultModel: e.target.value }))}
+                  placeholder="model-id"
+                  className="h-9 font-mono text-body"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-byok-level`} className="text-caption text-muted-foreground">
+                  Capability level
+                </Label>
+                <Select
+                  items={[
+                    { value: "L1", label: "L1 — tools + file/shell execution" },
+                    { value: "L0", label: "L0 — chat/advice only" },
+                  ]}
+                  value={byok.capabilityLevel}
+                  onValueChange={(value) =>
+                    setByok((p) => ({ ...p, capabilityLevel: (value as "L0" | "L1") ?? "L1" }))
+                  }
+                >
+                  <SelectTrigger id={`${idPrefix}-byok-level`} className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="L1">L1 — tools + file/shell execution</SelectItem>
+                    <SelectItem value="L0">L0 — chat/advice only</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={`${idPrefix}-byok-models`} className="text-caption text-muted-foreground">
+                Model allowlist (optional, comma or newline separated)
+              </Label>
+              <Textarea
+                id={`${idPrefix}-byok-models`}
+                value={byok.models}
+                onChange={(e) => setByok((p) => ({ ...p, models: e.target.value }))}
+                placeholder="Leave empty to allow any model, or list e.g. model-a, model-b"
+                className="min-h-14 font-mono text-body"
+              />
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-byok-max-tokens`} className="text-caption text-muted-foreground">
+                  Max output tokens
+                </Label>
+                <Input
+                  id={`${idPrefix}-byok-max-tokens`}
+                  type="number"
+                  value={byok.maxOutputTokens}
+                  onChange={(e) => setByok((p) => ({ ...p, maxOutputTokens: Number(e.target.value) || 0 }))}
+                  className="h-9 text-body"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-byok-timeout`} className="text-caption text-muted-foreground">
+                  Timeout (seconds)
+                </Label>
+                <Input
+                  id={`${idPrefix}-byok-timeout`}
+                  type="number"
+                  value={byok.timeoutSec}
+                  onChange={(e) => setByok((p) => ({ ...p, timeoutSec: Number(e.target.value) || 0 }))}
+                  className="h-9 text-body"
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-caption text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={byok.allowPrivate}
+                onChange={(e) => setByok((p) => ({ ...p, allowPrivate: e.target.checked }))}
+              />
+              Allow private/loopback base URL (metadata and link-local addresses stay blocked)
+            </label>
+            <p className="text-micro text-muted-foreground">
+              P0 capability: L1 when selected, non-resumable, no dynamic MCP injection yet.
+            </p>
+            {byokError && (
+              <p role="alert" className="text-caption text-destructive">
+                {byokError}
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="space-y-1.5">
           <Label

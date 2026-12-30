@@ -156,6 +156,7 @@ export const RUNTIME_PROFILE_PROTOCOL_FAMILIES = [
   "devin",
   "zeroclaw",
   "zcode",
+  "openai_compatible",
 ] as const;
 
 export type RuntimeProtocolFamily =
@@ -186,6 +187,22 @@ export interface RuntimeProfile {
   enabled: boolean;
   created_at: string;
   updated_at: string;
+  byok?: RuntimeProfileBYOK | null;
+}
+
+export interface RuntimeProfileBYOK {
+  capability_level: "L0" | "L1";
+  base_url: string;
+  has_api_key: boolean;
+  api_key_last4: string;
+  default_model: string;
+  model_allowlist: string[];
+  max_output_tokens: number;
+  timeout_sec: number;
+  allow_private: boolean;
+  resumable: boolean;
+  mcp: boolean;
+  updated_at?: string;
 }
 
 // POST body. runtime_type is the immutable compatibility target; the server
@@ -202,6 +219,14 @@ export interface CreateRuntimeProfileRequest {
   fixed_args?: string[];
   visibility?: RuntimeProfileVisibility;
   enabled?: boolean;
+  base_url?: string;
+  api_key?: string;
+  default_model?: string;
+  model_allowlist?: string[];
+  max_output_tokens?: number;
+  timeout_sec?: number;
+  capability_level?: "L0" | "L1";
+  allow_private?: boolean;
 }
 
 // PATCH body — every field optional; `protocol_family` is intentionally
@@ -214,6 +239,14 @@ export interface UpdateRuntimeProfileRequest {
   fixed_args?: string[];
   visibility?: RuntimeProfileVisibility;
   enabled?: boolean;
+  base_url?: string;
+  api_key?: string;
+  default_model?: string;
+  model_allowlist?: string[];
+  max_output_tokens?: number;
+  timeout_sec?: number;
+  capability_level?: "L0" | "L1";
+  allow_private?: boolean;
 }
 
 // Coarse classifier set by the backend when a task transitions to "failed".

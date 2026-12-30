@@ -50,6 +50,7 @@ const (
 	FieldAgentMcpConfig           Field = "agent.mcp_config"
 	FieldWorkspaceMcpServerConfig Field = "workspace_mcp_server.config"
 	FieldTaskRuntimeMcpOverlay    Field = "agent_task_queue.runtime_mcp_overlay"
+	FieldRuntimeProfileAPIKey     Field = "runtime_profile.api_key"
 )
 
 // envelopePrefix marks a JSONB string that holds a sealed value.

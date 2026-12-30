@@ -2237,6 +2237,22 @@ type RuntimeProfile struct {
 	DaemonID       pgtype.Text        `json:"daemon_id"`
 }
 
+type RuntimeProfileBYOK struct {
+	ProfileID       pgtype.UUID        `json:"profile_id"`
+	WorkspaceID     pgtype.UUID        `json:"workspace_id"`
+	BaseUrl         string             `json:"base_url"`
+	ApiKeySealed    []byte             `json:"api_key_sealed"`
+	ApiKeyLast4     string             `json:"api_key_last4"`
+	DefaultModel    string             `json:"default_model"`
+	ModelAllowlist  []byte             `json:"model_allowlist"`
+	MaxOutputTokens int32              `json:"max_output_tokens"`
+	TimeoutSec      int32              `json:"timeout_sec"`
+	CapabilityLevel string             `json:"capability_level"`
+	AllowPrivate    bool               `json:"allow_private"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
 type RuntimeRateLimit struct {
 	RuntimeID   pgtype.UUID        `json:"runtime_id"`
 	WorkspaceID pgtype.UUID        `json:"workspace_id"`

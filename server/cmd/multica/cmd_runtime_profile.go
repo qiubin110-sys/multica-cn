@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -91,13 +92,23 @@ func init() {
 
 	// create
 	runtimeProfileCreateCmd.Flags().String("daemon-id", "", "Machine for this profile (defaults to this machine)")
-	runtimeProfileCreateCmd.Flags().String("runtime-type", "", "Base runtime compatibility target (e.g. pi or omp)")
+	runtimeProfileCreateCmd.Flags().String("runtime-type", "", "Base runtime compatibility target (e.g. pi, omp, or openai_compatible)")
 	runtimeProfileCreateCmd.Flags().String("protocol-family", "", "Legacy base protocol family (use --runtime-type for Oh-My-Pi)")
-	runtimeProfileCreateCmd.Flags().String("command-name", "", "Executable the daemon resolves on PATH (required)")
+	runtimeProfileCreateCmd.Flags().String("command-name", "", "Executable the daemon resolves on PATH (required unless runtime is openai_compatible)")
 	runtimeProfileCreateCmd.Flags().String("fixed-args", "", `Fixed launch arguments as a JSON array of strings, e.g. '["start","q36"]'`)
 	runtimeProfileCreateCmd.Flags().String("display-name", "", "Human-readable profile name (required)")
 	runtimeProfileCreateCmd.Flags().String("description", "", "Optional description")
 	runtimeProfileCreateCmd.Flags().String("output", "json", "Output format: table or json")
+	// BYOK (openai_compatible) flags. The API key is never accepted as argv:
+	// use MULTICA_BYOK_API_KEY or pipe it via --api-key-stdin.
+	runtimeProfileCreateCmd.Flags().String("base-url", "", "BYOK: OpenAI-compatible API prefix, e.g. https://host/api/v1 (HTTPS required)")
+	runtimeProfileCreateCmd.Flags().String("default-model", "", "BYOK: default model id")
+	runtimeProfileCreateCmd.Flags().String("model-allowlist", "", "BYOK: optional comma-separated model allowlist")
+	runtimeProfileCreateCmd.Flags().Int("max-output-tokens", 4096, "BYOK: max output tokens per response")
+	runtimeProfileCreateCmd.Flags().Int("timeout-sec", 600, "BYOK: task timeout in seconds")
+	runtimeProfileCreateCmd.Flags().String("capability-level", "L1", "BYOK capability level: L0 (chat only) or L1 (local tools)")
+	runtimeProfileCreateCmd.Flags().Bool("allow-private", false, "BYOK: allow private/loopback base_url hosts (metadata stays blocked)")
+	runtimeProfileCreateCmd.Flags().Bool("api-key-stdin", false, "BYOK: read API key from stdin (or set MULTICA_BYOK_API_KEY)")
 
 	// update
 	runtimeProfileUpdateCmd.Flags().String("daemon-id", "", "Bind a legacy profile to this registered local machine")
@@ -110,6 +121,14 @@ func init() {
 	// Changing one never touches the other.
 	runtimeProfileUpdateCmd.Flags().Bool("enabled", true, "Enable or disable the profile")
 	runtimeProfileUpdateCmd.Flags().String("output", "json", "Output format: table or json")
+	runtimeProfileUpdateCmd.Flags().String("base-url", "", "BYOK: new OpenAI-compatible API prefix (requires rotating the API key)")
+	runtimeProfileUpdateCmd.Flags().String("default-model", "", "BYOK: new default model id")
+	runtimeProfileUpdateCmd.Flags().String("model-allowlist", "", "BYOK: comma-separated model allowlist; empty string clears it")
+	runtimeProfileUpdateCmd.Flags().Int("max-output-tokens", 0, "BYOK: max output tokens per response")
+	runtimeProfileUpdateCmd.Flags().Int("timeout-sec", 0, "BYOK: task timeout in seconds")
+	runtimeProfileUpdateCmd.Flags().String("capability-level", "", "BYOK capability level: L0 or L1")
+	runtimeProfileUpdateCmd.Flags().Bool("allow-private", false, "BYOK: allow private/loopback base_url hosts")
+	runtimeProfileUpdateCmd.Flags().Bool("rotate-api-key-stdin", false, "BYOK: read a new API key from stdin (or set MULTICA_BYOK_API_KEY)")
 
 	// set-path
 	runtimeProfileSetPathCmd.Flags().String("path", "", "Absolute path to the executable on this machine (required)")
@@ -142,6 +161,35 @@ func parseFixedArgs(raw string) ([]string, error) {
 		return nil, errors.New(`--fixed-args must be a JSON array of strings, e.g. '["start","q36"]' ('[]' clears them)`)
 	}
 	return args, nil
+}
+
+func readBYOKAPIKey(cmd *cobra.Command, stdinFlag bool) (string, error) {
+	if stdinFlag {
+		data, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return "", fmt.Errorf("read API key from stdin: %w", err)
+		}
+		key := strings.TrimSpace(string(data))
+		if key == "" {
+			return "", errors.New("stdin contained an empty API key")
+		}
+		return key, nil
+	}
+	key := strings.TrimSpace(os.Getenv("MULTICA_BYOK_API_KEY"))
+	if key == "" {
+		return "", errors.New("BYOK API key is required: set MULTICA_BYOK_API_KEY or pass --api-key-stdin (the key is never accepted as a command-line argument)")
+	}
+	return key, nil
+}
+
+func parseBYOKAllowlist(raw string) []string {
+	out := []string{}
+	for _, part := range strings.Split(raw, ",") {
+		if v := strings.TrimSpace(part); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // NOTE: a --visibility flag is intentionally NOT exposed in v1. The server
@@ -198,14 +246,18 @@ func runRuntimeProfileCreate(cmd *cobra.Command, _ []string) error {
 		}
 		family = resolved
 	}
-	if strings.TrimSpace(commandName) == "" {
-		return fmt.Errorf("--command-name is required")
-	}
 	if strings.TrimSpace(displayName) == "" {
 		return fmt.Errorf("--display-name is required")
 	}
 	if err := validateProtocolFamily(family); err != nil {
 		return err
+	}
+	isBYOK := family == "openai_compatible"
+	if !isBYOK && strings.TrimSpace(commandName) == "" {
+		return fmt.Errorf("--command-name is required")
+	}
+	if isBYOK && strings.TrimSpace(commandName) != "" {
+		return fmt.Errorf("--command-name must be omitted for openai_compatible runtime")
 	}
 	var fixedArgs []string
 	if cmd.Flags().Changed("fixed-args") {
@@ -215,6 +267,36 @@ func runRuntimeProfileCreate(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 		fixedArgs = parsed
+	}
+	var byokBody map[string]any
+	if isBYOK {
+		baseURL, _ := cmd.Flags().GetString("base-url")
+		defaultModel, _ := cmd.Flags().GetString("default-model")
+		if strings.TrimSpace(baseURL) == "" || strings.TrimSpace(defaultModel) == "" {
+			return fmt.Errorf("--base-url and --default-model are required for openai_compatible runtime")
+		}
+		stdinFlag, _ := cmd.Flags().GetBool("api-key-stdin")
+		apiKey, err := readBYOKAPIKey(cmd, stdinFlag)
+		if err != nil {
+			return err
+		}
+		allowRaw, _ := cmd.Flags().GetString("model-allowlist")
+		maxTok, _ := cmd.Flags().GetInt("max-output-tokens")
+		timeoutSec, _ := cmd.Flags().GetInt("timeout-sec")
+		level, _ := cmd.Flags().GetString("capability-level")
+		allowPrivate, _ := cmd.Flags().GetBool("allow-private")
+		byokBody = map[string]any{
+			"base_url":          baseURL,
+			"api_key":           apiKey,
+			"default_model":     defaultModel,
+			"max_output_tokens": maxTok,
+			"timeout_sec":       timeoutSec,
+			"capability_level":  level,
+			"allow_private":     allowPrivate,
+		}
+		if allow := parseBYOKAllowlist(allowRaw); len(allow) > 0 {
+			byokBody["model_allowlist"] = allow
+		}
 	}
 
 	client, err := newAPIClient(cmd)
@@ -230,6 +312,9 @@ func runRuntimeProfileCreate(cmd *cobra.Command, _ []string) error {
 		"display_name":    displayName,
 		"protocol_family": family,
 		"command_name":    commandName,
+	}
+	for k, v := range byokBody {
+		body[k] = v
 	}
 	daemonID, _ := cmd.Flags().GetString("daemon-id")
 	if daemonID = strings.TrimSpace(daemonID); daemonID == "" {
@@ -294,6 +379,42 @@ func runRuntimeProfileUpdate(cmd *cobra.Command, args []string) error {
 	if cmd.Flags().Changed("enabled") {
 		v, _ := cmd.Flags().GetBool("enabled")
 		body["enabled"] = v
+	}
+	if cmd.Flags().Changed("base-url") {
+		v, _ := cmd.Flags().GetString("base-url")
+		body["base_url"] = v
+	}
+	if cmd.Flags().Changed("default-model") {
+		v, _ := cmd.Flags().GetString("default-model")
+		body["default_model"] = v
+	}
+	if cmd.Flags().Changed("model-allowlist") {
+		v, _ := cmd.Flags().GetString("model-allowlist")
+		body["model_allowlist"] = parseBYOKAllowlist(v)
+	}
+	if cmd.Flags().Changed("max-output-tokens") {
+		v, _ := cmd.Flags().GetInt("max-output-tokens")
+		body["max_output_tokens"] = v
+	}
+	if cmd.Flags().Changed("timeout-sec") {
+		v, _ := cmd.Flags().GetInt("timeout-sec")
+		body["timeout_sec"] = v
+	}
+	if cmd.Flags().Changed("capability-level") {
+		v, _ := cmd.Flags().GetString("capability-level")
+		body["capability_level"] = v
+	}
+	if cmd.Flags().Changed("allow-private") {
+		v, _ := cmd.Flags().GetBool("allow-private")
+		body["allow_private"] = v
+	}
+	if cmd.Flags().Changed("rotate-api-key-stdin") || strings.TrimSpace(os.Getenv("MULTICA_BYOK_API_KEY")) != "" {
+		stdinFlag, _ := cmd.Flags().GetBool("rotate-api-key-stdin")
+		apiKey, err := readBYOKAPIKey(cmd, stdinFlag)
+		if err != nil {
+			return err
+		}
+		body["api_key"] = apiKey
 	}
 
 	if len(body) == 0 {

@@ -1726,17 +1726,56 @@ func (c *Client) SyncDaemonGitHubPRs(ctx context.Context, workspaceID string, it
 // the daemon resolves on PATH and launches. fixed_args are launch arguments
 // every agent on this runtime inherits.
 type RuntimeProfile struct {
-	ID             string   `json:"id"`
-	WorkspaceID    string   `json:"workspace_id"`
-	DaemonID       *string  `json:"daemon_id"`
-	DisplayName    string   `json:"display_name"`
-	ProtocolFamily string   `json:"protocol_family"`
-	RuntimeType    string   `json:"runtime_type"`
-	CommandName    string   `json:"command_name"`
-	Description    *string  `json:"description"`
-	FixedArgs      []string `json:"fixed_args"`
-	Visibility     string   `json:"visibility"`
-	Enabled        bool     `json:"enabled"`
+	ID             string                  `json:"id"`
+	WorkspaceID    string                  `json:"workspace_id"`
+	DaemonID       *string                 `json:"daemon_id"`
+	DisplayName    string                  `json:"display_name"`
+	ProtocolFamily string                  `json:"protocol_family"`
+	RuntimeType    string                  `json:"runtime_type"`
+	CommandName    string                  `json:"command_name"`
+	Description    *string                 `json:"description"`
+	FixedArgs      []string                `json:"fixed_args"`
+	Visibility     string                  `json:"visibility"`
+	Enabled        bool                    `json:"enabled"`
+	BYOK           *RuntimeProfileBYOKInfo `json:"byok,omitempty"`
+}
+
+// RuntimeProfileBYOKInfo is the non-secret BYOK metadata returned by list/get
+// endpoints. The API key is only fetched through the daemon-token BYOK route.
+type RuntimeProfileBYOKInfo struct {
+	CapabilityLevel string   `json:"capability_level"`
+	BaseURL         string   `json:"base_url"`
+	HasAPIKey       bool     `json:"has_api_key"`
+	APIKeyLast4     string   `json:"api_key_last4"`
+	DefaultModel    string   `json:"default_model"`
+	ModelAllowlist  []string `json:"model_allowlist"`
+	MaxOutputTokens int      `json:"max_output_tokens"`
+	TimeoutSec      int      `json:"timeout_sec"`
+	AllowPrivate    bool     `json:"allow_private"`
+	Resumable       bool     `json:"resumable"`
+	MCP             bool     `json:"mcp"`
+	UpdatedAt       string   `json:"updated_at"`
+}
+
+// RuntimeProfileBYOKSecret is returned only by the daemon-token BYOK endpoint.
+type RuntimeProfileBYOKSecret struct {
+	ProfileID      string                  `json:"profile_id"`
+	WorkspaceID    string                  `json:"workspace_id"`
+	DisplayName    string                  `json:"display_name"`
+	ProtocolFamily string                  `json:"protocol_family"`
+	RuntimeType    string                  `json:"runtime_type"`
+	Enabled        bool                    `json:"enabled"`
+	APIKey         string                  `json:"api_key"`
+	BYOK           *RuntimeProfileBYOKInfo `json:"byok"`
+}
+
+func (c *Client) GetRuntimeProfileBYOK(ctx context.Context, workspaceID, profileID, daemonID string) (*RuntimeProfileBYOKSecret, error) {
+	var resp RuntimeProfileBYOKSecret
+	path := fmt.Sprintf("/api/daemon/workspaces/%s/runtime-profiles/%s/byok?daemon_id=%s", workspaceID, profileID, url.QueryEscape(daemonID))
+	if err := c.getJSON(ctx, path, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
 }
 
 // RuntimeProfilesResponse is the body of

@@ -294,6 +294,8 @@ func Classify(rawError string) Reason {
 
 func classifyAgentErrorText(lower string) Reason {
 	switch {
+	case strings.Contains(lower, "iteration limit"):
+		return ReasonIterationLimit
 	// A concurrent-request rejection can contain both "access token" and HTTP
 	// 403. Its specific semantic witness must beat the broader context and auth
 	// rules below; this classification does not itself make the reason retryable.

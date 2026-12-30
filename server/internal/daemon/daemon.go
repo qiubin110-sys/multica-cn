@@ -621,8 +621,13 @@ type Daemon struct {
 	// command resolves; read by runTask to launch the custom command for a
 	// claimed task. Guarded by mu.
 	profileLaunchSpecs map[string]profileLaunchSpec
-	reloading          sync.Mutex         // prevents concurrent workspace syncs
-	runtimeSet         *runtimeSetWatcher // multi-subscriber pub/sub for runtime-set changes
+	// byokProfileSpecs maps a BYOK runtime profile_id -> decrypted config
+	// fetched from the daemon-token endpoint. The API key stays only in this
+	// in-memory map; it is never logged or placed in the task environment.
+	// Guarded by mu.
+	byokProfileSpecs map[string]agent.OpenAICompatibleConfig
+	reloading        sync.Mutex         // prevents concurrent workspace syncs
+	runtimeSet       *runtimeSetWatcher // multi-subscriber pub/sub for runtime-set changes
 	// activeInfoKnown is true once a server response carries the active-agent
 	// projection (non-nil active runtime/provider arrays). When true, only
 	// providers/runtimes with at least one non-archived bound agent are probed.
@@ -2759,6 +2764,37 @@ func (d *Daemon) customProfileLaunchForRuntime(runtimeID string) (profileLaunchS
 	return spec, true
 }
 
+func (d *Daemon) recordBYOKProfile(profileID string, cfg agent.OpenAICompatibleConfig) {
+	if profileID == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.byokProfileSpecs == nil {
+		d.byokProfileSpecs = make(map[string]agent.OpenAICompatibleConfig)
+	}
+	cfg.AllowedModels = append([]string(nil), cfg.AllowedModels...)
+	d.byokProfileSpecs[profileID] = cfg
+}
+
+func (d *Daemon) byokConfigForRuntime(runtimeID string) (agent.OpenAICompatibleConfig, bool) {
+	if runtimeID == "" {
+		return agent.OpenAICompatibleConfig{}, false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	rt, ok := d.runtimeIndex[runtimeID]
+	if !ok || rt.ProfileID == "" {
+		return agent.OpenAICompatibleConfig{}, false
+	}
+	cfg, ok := d.byokProfileSpecs[rt.ProfileID]
+	if !ok {
+		return agent.OpenAICompatibleConfig{}, false
+	}
+	cfg.AllowedModels = append([]string(nil), cfg.AllowedModels...)
+	return cfg, true
+}
+
 // runtimeVersionProbeConcurrency bounds how many `<cli> --version` probes run
 // at once during registration. Version detection is process-spawn bound rather
 // than CPU bound, and each probe already carries its own timeout, so a modest
@@ -3773,6 +3809,51 @@ func (d *Daemon) appendProfileRuntimes(ctx context.Context, workspaceID string, 
 	}
 	for _, profile := range resp.RuntimeProfiles {
 		runtimeType := agent.ProfileRuntimeType(profile.RuntimeType, profile.ProtocolFamily)
+		if runtimeType == "openai_compatible" {
+			secret, err := d.client.GetRuntimeProfileBYOK(ctx, workspaceID, profile.ID, d.cfg.DaemonID)
+			if err != nil {
+				d.logger.Warn("skip BYOK runtime profile: fetch configuration failed",
+					"workspace_id", workspaceID, "profile_id", profile.ID, "error", err)
+				registration.Failed = append(registration.Failed, profile.DisplayName)
+				*failedProfiles = append(*failedProfiles, map[string]string{
+					"profile_id": profile.ID,
+					"reason":     "failed to fetch BYOK configuration",
+				})
+				continue
+			}
+			meta := secret.BYOK
+			if meta == nil {
+				meta = &RuntimeProfileBYOKInfo{}
+			}
+			byokCfg := agent.OpenAICompatibleConfig{
+				BaseURL:         meta.BaseURL,
+				APIKey:          secret.APIKey,
+				DefaultModel:    meta.DefaultModel,
+				AllowedModels:   append([]string(nil), meta.ModelAllowlist...),
+				MaxOutputTokens: meta.MaxOutputTokens,
+				TimeoutSec:      meta.TimeoutSec,
+				CapabilityLevel: meta.CapabilityLevel,
+				AllowPrivate:    meta.AllowPrivate,
+			}
+			d.recordBYOKProfile(profile.ID, byokCfg)
+			probe := agent.ProbeOpenAICompatible(ctx, byokCfg)
+			displayName := profile.DisplayName
+			if d.cfg.DeviceName != "" {
+				displayName = fmt.Sprintf("%s (%s)", displayName, d.cfg.DeviceName)
+			}
+			d.logger.Info("registering openai_compatible BYOK runtime profile",
+				"workspace_id", workspaceID, "profile_id", profile.ID,
+				"probe_result", string(probe.Status), "model_count", probe.ModelCount,
+				"capability_level", meta.CapabilityLevel)
+			*runtimes = append(*runtimes, map[string]string{
+				"name":       displayName,
+				"type":       runtimeType,
+				"version":    "openai-compatible/" + string(probe.Status),
+				"status":     "online",
+				"profile_id": profile.ID,
+			})
+			continue
+		}
 		if profile.CommandName == "" || profile.ProtocolFamily == "" {
 			registration.Failed = append(registration.Failed, profile.DisplayName)
 			d.logger.Warn("skip custom runtime profile: missing command_name or protocol_family",
@@ -3912,6 +3993,15 @@ func profileSetSignature(profiles []RuntimeProfile) string {
 			p.CommandName, sep,
 			p.Visibility, sep,
 		)
+		if p.BYOK != nil {
+			for _, f := range []string{
+				p.BYOK.BaseURL, p.BYOK.DefaultModel, p.BYOK.CapabilityLevel,
+				p.BYOK.APIKeyLast4, p.BYOK.UpdatedAt, fmt.Sprint(p.BYOK.AllowPrivate),
+				fmt.Sprint(p.BYOK.MaxOutputTokens), fmt.Sprint(p.BYOK.TimeoutSec),
+			} {
+				fmt.Fprintf(h, "%s%s", f, sep)
+			}
+		}
 		for _, a := range p.FixedArgs {
 			fmt.Fprintf(h, "%s%s", a, sep)
 		}
@@ -8295,7 +8385,9 @@ func providerNeedsInlineSystemPrompt(provider string) bool {
 	switch provider {
 	// doubao: its AGENTS.md context loading has not been canaried yet; the
 	// brief rides inline so the workflow section always reaches the agent.
-	case "openclaw", "kimi", "traecli", "qwenpaw", "doubao":
+	// openai_compatible: no local CLI loads AGENTS.md; the runtime brief is
+	// always inlined as the system message.
+	case "openclaw", "kimi", "traecli", "qwenpaw", "doubao", "openai_compatible":
 		return true
 	default:
 		return false
@@ -10008,7 +10100,21 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// for compatibility exceptions verified against a specific vendor's CLI,
 	// which must not extend to arbitrary commands sharing a protocol family.
 	var usesCustomProfileCommand bool
-	if customSpec, isCustom := d.customProfileLaunchForRuntime(task.RuntimeID); isCustom {
+	var byokConfig *agent.OpenAICompatibleConfig
+	if cfg, isBYOK := d.byokConfigForRuntime(task.RuntimeID); isBYOK {
+		usesCustomProfileCommand = true
+		byokConfig = &cfg
+		entry.Path = ""
+		entry.Model = cfg.DefaultModel
+		ok = true
+		d.logger.Info("task uses openai_compatible BYOK runtime",
+			"task_id", task.ID, "runtime_id", task.RuntimeID,
+			"provider", provider, "model", cfg.DefaultModel,
+			"capability_level", cfg.CapabilityLevel)
+		if strings.EqualFold(cfg.CapabilityLevel, "L0") && len(task.Repos) > 0 {
+			return TaskResult{}, fmt.Errorf("runtime capability level L0 is chat-only and cannot execute repository tasks (task %s)", task.ID)
+		}
+	} else if customSpec, isCustom := d.customProfileLaunchForRuntime(task.RuntimeID); isCustom {
 		usesCustomProfileCommand = true
 		entry.Path = customSpec.path
 		resolvedVersion = customSpec.version
@@ -11570,17 +11676,18 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// daemon never calls agent.New or agent.NewRuntime directly, so the two
 	// factories stay meaning exactly one thing each.
 	backendConfig := agent.Config{
-		ExecutablePath: entry.Path,
-		LaunchPrefix:   profileFixedArgs,
-		CLIVersion:     resolvedVersion,
-		Env:            agentEnv,
-		Logger:         d.logger,
-		TaskID:         task.ID,
-		RuntimeID:      task.RuntimeID,
-		DaemonVersion:  d.cfg.CLIVersion,
-		CodexVersion:   codexVersion,
-		BuiltinRuntime: !usesCustomProfileCommand,
-		WarmPool:       taskWarmPool,
+		ExecutablePath:   entry.Path,
+		LaunchPrefix:     profileFixedArgs,
+		CLIVersion:       resolvedVersion,
+		Env:              agentEnv,
+		Logger:           d.logger,
+		TaskID:           task.ID,
+		RuntimeID:        task.RuntimeID,
+		DaemonVersion:    d.cfg.CLIVersion,
+		CodexVersion:     codexVersion,
+		BuiltinRuntime:   !usesCustomProfileCommand,
+		OpenAICompatible: byokConfig,
+		WarmPool:         taskWarmPool,
 
 		CodexInheritUserHooks: d.cfg.CodexInheritUserHooks && env.CodexHooksFallback == "",
 	}
@@ -11748,9 +11855,23 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		serviceTier = task.Agent.ServiceTier
 	}
 	discoveryCtx := agent.WithModelDiscoveryLifecycle(ctx, d.daemonLifecycleCtx())
-	selection := resolveTaskModelSelection(discoveryCtx, provider, agent.NewCommand(entry.Path, profileFixedArgs),
-		taskModelSelection{Model: model, ThinkingLevel: thinkingLevel, ServiceTier: serviceTier}, taskLog)
-	model, thinkingLevel, serviceTier = selection.Model, selection.ThinkingLevel, selection.ServiceTier
+	var selection taskModelSelection
+	if byokConfig != nil {
+		// BYOK has no CLI catalog to probe. The effective model is the agent
+		// override when present, otherwise the profile default; the backend
+		// enforces the profile allowlist before the first request.
+		if task.Agent != nil && strings.TrimSpace(task.Agent.Model) != "" {
+			model = strings.TrimSpace(task.Agent.Model)
+		} else {
+			model = strings.TrimSpace(byokConfig.DefaultModel)
+		}
+		thinkingLevel = ""
+		serviceTier = ""
+	} else {
+		selection = resolveTaskModelSelection(discoveryCtx, provider, agent.NewCommand(entry.Path, profileFixedArgs),
+			taskModelSelection{Model: model, ThinkingLevel: thinkingLevel, ServiceTier: serviceTier}, taskLog)
+		model, thinkingLevel, serviceTier = selection.Model, selection.ThinkingLevel, selection.ServiceTier
+	}
 
 	var idleWatchdogTimeout time.Duration
 	if provider == "opencode" || provider == "codearts" {

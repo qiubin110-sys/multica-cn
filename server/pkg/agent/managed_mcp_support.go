@@ -35,14 +35,15 @@ var managedMcpSupport = map[string]bool{
 	"traecli":     true,
 	"zcode":       true,
 
-	"amp":      false, // refuses to start with a managed set
-	"copilot":  false, // has no MCP channel; the set is dropped
-	"deveco":   false, // reads MCP only from DEVECO_CONFIG_CONTENT, not wired yet
-	"droid":    false, // refuses to start with a managed set
-	"muse":     false, // has no MCP channel; the set is dropped
-	"museapp":  false, // remote worker; the set is dropped
-	"zeroclaw": false, // its ACP server never reads params.mcpServers
-	"doubao":   false, // doubao acp serve advertises empty mcpCapabilities; managed MCP set is dropped
+	"amp":               false, // refuses to start with a managed set
+	"copilot":           false, // has no MCP channel; the set is dropped
+	"deveco":            false, // reads MCP only from DEVECO_CONFIG_CONTENT, not wired yet
+	"droid":             false, // refuses to start with a managed set
+	"muse":              false, // has no MCP channel; the set is dropped
+	"museapp":           false, // remote worker; the set is dropped
+	"zeroclaw":          false, // its ACP server never reads params.mcpServers
+	"doubao":            false, // doubao acp serve advertises empty mcpCapabilities; managed MCP set is dropped
+	"openai_compatible": false, // P0 BYOK backend exposes local file/shell tools only; MCP is P1
 }
 
 // LoadsManagedMcp reports whether a run of agentType, launched with cfg and
