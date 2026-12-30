@@ -8,6 +8,7 @@ import doubaoLogo from "./doubao-logo.png";
 import workbuddyLogo from "./workbuddy-logo.png";
 import grokLogo from "./grok-logo.png";
 import museappLogo from "./museapp-logo.svg";
+import adaptionLogo from "./adaption-logo.png";
 
 // Next.js exposes static imports as objects while Vite exposes URL strings.
 // Normalize both shapes here so shared provider logos work in web and desktop.
@@ -433,6 +434,26 @@ function DoubaoLogo({ className }: { className: string }) {
   return <img src={doubaoLogoSrc} alt="" aria-hidden className={className} />;
 }
 
+// Adaption Labs — official dot-matrix mark, extracted from the Adaption
+// Marketplace icon and converted to a transparent alpha mask so the glyph
+// follows currentColor in both light and dark themes.
+const adaptionLogoSrc = staticAssetSrc(adaptionLogo);
+
+function AdaptionLogo({ className }: { className: string }) {
+  const maskStyle = {
+    backgroundColor: "currentColor",
+    WebkitMaskImage: `url(${adaptionLogoSrc})`,
+    maskImage: `url(${adaptionLogoSrc})`,
+    WebkitMaskSize: "contain",
+    maskSize: "contain",
+    WebkitMaskRepeat: "no-repeat",
+    maskRepeat: "no-repeat",
+    WebkitMaskPosition: "center",
+    maskPosition: "center",
+  } as const;
+  return <span aria-hidden className={className} style={maskStyle} />;
+}
+
 export function ProviderLogo({
   provider,
   className = "h-4 w-4",
@@ -503,6 +524,8 @@ export function ProviderLogo({
       return <DimLogo className={className} />;
     case "zeroclaw":
       return <ZeroClawLogo className={className} />;
+    case "openai_compatible":
+      return <AdaptionLogo className={className} />;
     case "zcode":
       return <ZCodeLogo className={className} />;
     default:
