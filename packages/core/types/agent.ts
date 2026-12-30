@@ -1327,6 +1327,7 @@ export interface RuntimeRateLimitBYOK {
   detail?: string;
   model_count?: number;
   default_model?: string;
+  active_model?: string;
   capability_level?: "L0" | "L1" | string;
   usage_today_tokens?: number;
   usage_today_limit_tokens?: number;

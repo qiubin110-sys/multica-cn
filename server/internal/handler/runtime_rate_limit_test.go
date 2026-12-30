@@ -449,3 +449,45 @@ func TestRuntimeRateLimits_DoubaoUsageRoundTripAndMalformedDrop(t *testing.T) {
 		t.Fatalf("malformed usage = %+v, want dropped", got.Usage)
 	}
 }
+
+func TestRuntimeRateLimits_BYOKActiveModelFollowsAgentModel(t *testing.T) {
+	runtimeID := dbfx.Runtime(t, "byok active model runtime", testutil.Cols{"provider": "openai_compatible"})
+	agentID := dbfx.Agent(t, "byok active model agent", runtimeID, testutil.Cols{"model": "qwen4-35b-a3b"})
+	issueID := dbfx.Issue(t, "byok active model issue")
+	taskID := dbfx.Task(t, agentID, testutil.Cols{"issue_id": issueID, "runtime_id": runtimeID, "status": "running"})
+	observed := time.Now().Add(-time.Minute).Truncate(time.Second)
+	reportRateLimits(t, taskID, map[string]any{
+		"windows": []map[string]any{},
+		"byok": map[string]any{
+			"provider":         "openai_compatible",
+			"status":           "available",
+			"model_count":      9,
+			"default_model":    "deepseek-v4.1-flash-1017",
+			"capability_level": "L1",
+		},
+		"observed_at": observed.Format(time.RFC3339Nano),
+	}).Want(http.StatusNoContent)
+
+	got := getRateLimits(t, runtimeID).RateLimits
+	if got == nil || got.BYOK == nil {
+		t.Fatalf("rate limits = %+v, want BYOK snapshot", got)
+	}
+	if got.BYOK.ActiveModel != "qwen4-35b-a3b" || got.BYOK.DefaultModel != "deepseek-v4.1-flash-1017" {
+		t.Fatalf("byok models = active %q default %q, want qwen4-35b-a3b / deepseek-v4.1-flash-1017", got.BYOK.ActiveModel, got.BYOK.DefaultModel)
+	}
+
+	// Changing the agent's model is reflected on the next read, with no new probe.
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET model = $1 WHERE id = $2`, "glm-5.2", agentID); err != nil {
+		t.Fatalf("update agent model: %v", err)
+	}
+	if got := getRateLimits(t, runtimeID).RateLimits.BYOK; got == nil || got.ActiveModel != "glm-5.2" {
+		t.Fatalf("byok active model after update = %+v, want glm-5.2", got)
+	}
+
+	// Multiple active agents selecting different models is ambiguous; leave
+	// active_model empty so the UI falls back to the runtime default.
+	_ = dbfx.Agent(t, "byok active model agent 2", runtimeID, testutil.Cols{"model": "qwen4-35b-a3b"})
+	if got := getRateLimits(t, runtimeID).RateLimits.BYOK; got == nil || got.ActiveModel != "" {
+		t.Fatalf("byok active model with mixed agents = %+v, want empty", got)
+	}
+}

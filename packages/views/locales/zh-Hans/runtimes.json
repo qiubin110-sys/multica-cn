@@ -780,6 +780,7 @@
     "byok_models": "可用模型",
     "byok_models_count": "{{count}} 个",
     "byok_default_model": "默认模型",
+    "byok_active_model": "当前模型",
     "byok_capability": "能力等级",
     "byok_capability_l0": "L0 · 仅对话",
     "byok_capability_l1": "L1 · 工具调用",

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -74,11 +75,17 @@ type runtimeRateLimitSnapshot struct {
 // four-way health verdict and the token counters are this runtime's local
 // consumption, not an account balance.
 type runtimeRateLimitBYOK struct {
-	Provider              string `json:"provider,omitempty"`
-	Status                string `json:"status"`
-	Detail                string `json:"detail,omitempty"`
-	ModelCount            int    `json:"model_count,omitempty"`
-	DefaultModel          string `json:"default_model,omitempty"`
+	Provider     string `json:"provider,omitempty"`
+	Status       string `json:"status"`
+	Detail       string `json:"detail,omitempty"`
+	ModelCount   int    `json:"model_count,omitempty"`
+	DefaultModel string `json:"default_model,omitempty"`
+	// ActiveModel is the model the runtime's bound active agent(s) actually
+	// select. It is resolved at read time so changing an agent's model updates
+	// the quota card without waiting for another probe. Empty when active
+	// agents use different models or none select one, in which case readers
+	// fall back to DefaultModel.
+	ActiveModel           string `json:"active_model,omitempty"`
 	CapabilityLevel       string `json:"capability_level,omitempty"`
 	UsageTodayTokens      int64  `json:"usage_today_tokens,omitempty"`
 	UsageTodayLimitTokens int64  `json:"usage_today_limit_tokens,omitempty"`
@@ -96,7 +103,7 @@ func (b *runtimeRateLimitBYOK) normalize() bool {
 	if b == nil {
 		return true
 	}
-	if len(b.Provider) > maxRateLimitString || len(b.DefaultModel) > 120 ||
+	if len(b.Provider) > maxRateLimitString || len(b.DefaultModel) > 120 || len(b.ActiveModel) > 120 ||
 		len(b.CapabilityLevel) > 8 || len(b.Detail) > maxRateLimitDetail ||
 		!byokProbeStatuses[b.Status] || b.ModelCount < 0 || b.ModelCount > 10000 ||
 		b.UsageTodayTokens < 0 || b.UsageTodayLimitTokens < 0 || b.Usage30dTokens < 0 {
@@ -362,6 +369,37 @@ func (h *Handler) runtimeRateLimitsVisible(ctx context.Context, rt db.AgentRunti
 	return len(all) == 0
 }
 
+// activeBYOKModel resolves the actual model used by the runtime's active
+// agents. Only an unambiguous single effective model is reported: if bound
+// agents select different models, the caller keeps DefaultModel as fallback.
+func (h *Handler) activeBYOKModel(ctx context.Context, runtimeID pgtype.UUID, defaultModel string) string {
+	agents, err := h.Queries.ListActiveAgentsByRuntime(ctx, runtimeID)
+	if err != nil {
+		slog.Warn("load active agents for BYOK model failed", "runtime_id", uuidToString(runtimeID), "error", err)
+		return ""
+	}
+	effective := make(map[string]struct{}, len(agents))
+	for _, a := range agents {
+		model := ""
+		if a.Model.Valid {
+			model = strings.TrimSpace(a.Model.String)
+		}
+		if model == "" {
+			model = strings.TrimSpace(defaultModel)
+		}
+		if model != "" {
+			effective[model] = struct{}{}
+		}
+	}
+	if len(effective) != 1 {
+		return ""
+	}
+	for model := range effective {
+		return model
+	}
+	return ""
+}
+
 // withBYOKUsage fills a BYOK snapshot's local token counters from
 // task_usage_hourly at read time. The upstream platform does not expose an
 // account balance API, so these counters describe what Multica itself ran
@@ -375,6 +413,11 @@ func (h *Handler) withBYOKUsage(ctx context.Context, rt db.AgentRuntime, raw jso
 	if err := json.Unmarshal(raw, &snap); err != nil || snap.BYOK == nil {
 		return raw
 	}
+	changed := false
+	if model := h.activeBYOKModel(ctx, rt.ID, snap.BYOK.DefaultModel); model != "" {
+		snap.BYOK.ActiveModel = model
+		changed = true
+	}
 	rows, err := h.Queries.ListRuntimeUsage(ctx, db.ListRuntimeUsageParams{
 		RuntimeID: rt.ID,
 		Since:     pgtype.Timestamptz{Time: time.Now().AddDate(0, 0, -30), Valid: true},
@@ -382,7 +425,14 @@ func (h *Handler) withBYOKUsage(ctx context.Context, rt db.AgentRuntime, raw jso
 	})
 	if err != nil {
 		slog.Warn("load BYOK usage for rate-limit snapshot failed", "runtime_id", uuidToString(rt.ID), "error", err)
-		return raw
+		if !changed {
+			return raw
+		}
+		enriched, marshalErr := json.Marshal(snap)
+		if marshalErr != nil {
+			return raw
+		}
+		return enriched
 	}
 	today := time.Now().Format("2006-01-02")
 	if loc, err := time.LoadLocation(tz); err == nil && loc != nil {

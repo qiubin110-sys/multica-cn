@@ -49,7 +49,7 @@ export function BYOKQuotaMeter({
   muted?: boolean;
 }) {
   const { t } = useT("runtimes");
-  const model = byok.default_model?.trim() || "—";
+  const model = byok.active_model?.trim() || byok.default_model?.trim() || "—";
   const used = byok.usage_today_tokens ?? 0;
   const limit = byok.usage_today_limit_tokens ?? 0;
   const hasLimit = limit > 0;
@@ -122,6 +122,7 @@ export function BYOKQuotaDetails({ byok }: { byok: RuntimeRateLimitBYOK }) {
   const { t } = useT("runtimes");
   const models = byok.model_count ?? 0;
   const defaultModel = byok.default_model?.trim() ?? "";
+  const activeModel = byok.active_model?.trim() ?? "";
   const capability =
     byok.capability_level === "L0"
       ? t(($) => $.rate_limits.byok_capability_l0)
@@ -147,7 +148,18 @@ export function BYOKQuotaDetails({ byok }: { byok: RuntimeRateLimitBYOK }) {
           <p className="truncate text-body font-medium tabular-nums">
             {t(($) => $.rate_limits.byok_models_count, { count: models })}
           </p>
-          {defaultModel && (
+          {activeModel ? (
+            <p className="truncate text-caption text-muted-foreground">
+              {t(($) => $.rate_limits.byok_active_model)} · {activeModel}
+            </p>
+          ) : (
+            defaultModel && (
+              <p className="truncate text-caption text-muted-foreground">
+                {t(($) => $.rate_limits.byok_default_model)} · {defaultModel}
+              </p>
+            )
+          )}
+          {activeModel && defaultModel && activeModel !== defaultModel && (
             <p className="truncate text-caption text-muted-foreground">
               {t(($) => $.rate_limits.byok_default_model)} · {defaultModel}
             </p>
