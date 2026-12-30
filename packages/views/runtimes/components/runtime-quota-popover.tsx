@@ -30,6 +30,7 @@ import { useT, useTimeAgo } from "../../i18n";
 import { RAIL_ICON_BUTTON_CLASS } from "../../layout/rail-styles";
 import { useNavigation } from "../../navigation";
 import { ProviderLogo } from "./provider-logo";
+import { BYOKQuotaDetails } from "./byok-quota";
 import {
   TEXT_TONE,
   useMinuteTick,
@@ -143,7 +144,8 @@ export function partitionRuntimeQuotas(
       ),
     );
     const hasCredits = hasActiveRateLimitCredits(rateLimits.credits);
-    if (views.length === 0 && !hasCredits) continue;
+    const hasBYOK = Boolean(rateLimits.byok);
+    if (views.length === 0 && !hasCredits && !hasBYOK) continue;
     const tightest = tightestRateLimitWindow(views);
     const online = deriveRuntimeHealth(runtime, now) === "online";
     const isMine = !!currentUserId && runtime.owner_id === currentUserId;
@@ -313,24 +315,30 @@ function PopoverRuntimeCard({
       </button>
 
       <div className="space-y-2.5 pl-[22px]">
-        {entry.views.map((view, idx) => (
-          <PopoverWindowMeter
-            key={`${view.window.kind}-${view.window.label ?? idx}`}
-            view={view}
-            detail={todayDetail ?? view.window.detail}
-            note={totalNote}
-            muted={muted}
-          />
-        ))}
-        {showCredits && credits && !walletToday && (
-          <div className="flex items-center justify-between text-caption text-muted-foreground">
-            <span>{text.t(($) => $.rate_limits.credits)}</span>
-            <span className="tabular-nums text-foreground">
-              {credits.unlimited
-                ? text.t(($) => $.rate_limits.credits_unlimited)
-                : text.creditBalance(credits.balance)}
-            </span>
-          </div>
+        {entry.rateLimits.byok ? (
+          <BYOKQuotaDetails byok={entry.rateLimits.byok} variant="popover" />
+        ) : (
+          <>
+            {entry.views.map((view, idx) => (
+              <PopoverWindowMeter
+                key={`${view.window.kind}-${view.window.label ?? idx}`}
+                view={view}
+                detail={todayDetail ?? view.window.detail}
+                note={totalNote}
+                muted={muted}
+              />
+            ))}
+            {showCredits && credits && !walletToday && (
+              <div className="flex items-center justify-between text-caption text-muted-foreground">
+                <span>{text.t(($) => $.rate_limits.credits)}</span>
+                <span className="tabular-nums text-foreground">
+                  {credits.unlimited
+                    ? text.t(($) => $.rate_limits.credits_unlimited)
+                    : text.creditBalance(credits.balance)}
+                </span>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

@@ -6133,33 +6133,46 @@ func (d *Daemon) handleModelList(ctx context.Context, rt Runtime, requestID stri
 	// enumerate the CLI the profile actually runs, so a subcommand wrapper is
 	// probed as `ccms start q36 models`, not `ccms models` (GH #7046).
 	var fixedArgs []string
-	if customSpec, isCustom := d.customProfileLaunchForRuntime(rt.ID); isCustom {
-		execPath = customSpec.path
-		fixedArgs = agent.FilterLaunchPrefix(rt.Provider, customSpec.fixedArgs, d.logger)
-		d.logger.Info("model list uses custom runtime profile command",
-			"runtime_id", rt.ID, "provider", rt.Provider, "command_path", execPath,
-			"fixed_args", len(fixedArgs))
-	} else if entry, ok := d.agents()[rt.Provider]; ok {
-		// Built-in provider: self-heal a pinned executable path an in-place
-		// upgrade deleted (MUL-4486).
-		entry, _ = d.resolveAgentEntry(ctx, rt.Provider, entry)
-		execPath = entry.Path
+	var catalog agent.Catalog
+	var err error
+	if byokCfg, isBYOK := d.byokConfigForRuntime(rt.ID); isBYOK {
+		catalog, err = agent.ListOpenAICompatibleModels(ctx, byokCfg)
+		if err != nil {
+			d.reportModelListResult(ctx, rt, requestID, map[string]any{
+				"status": "failed",
+				"error":  err.Error(),
+			})
+			return
+		}
 	} else {
-		d.reportModelListResult(ctx, rt, requestID, map[string]any{
-			"status": "failed",
-			"error":  fmt.Sprintf("no agent configured for provider %q", rt.Provider),
-		})
-		return
-	}
+		if customSpec, isCustom := d.customProfileLaunchForRuntime(rt.ID); isCustom {
+			execPath = customSpec.path
+			fixedArgs = agent.FilterLaunchPrefix(rt.Provider, customSpec.fixedArgs, d.logger)
+			d.logger.Info("model list uses custom runtime profile command",
+				"runtime_id", rt.ID, "provider", rt.Provider, "command_path", execPath,
+				"fixed_args", len(fixedArgs))
+		} else if entry, ok := d.agents()[rt.Provider]; ok {
+			// Built-in provider: self-heal a pinned executable path an in-place
+			// upgrade deleted (MUL-4486).
+			entry, _ = d.resolveAgentEntry(ctx, rt.Provider, entry)
+			execPath = entry.Path
+		} else {
+			d.reportModelListResult(ctx, rt, requestID, map[string]any{
+				"status": "failed",
+				"error":  fmt.Sprintf("no agent configured for provider %q", rt.Provider),
+			})
+			return
+		}
 
-	discoveryCtx := agent.WithModelDiscoveryLifecycle(ctx, d.daemonLifecycleCtx())
-	catalog, err := listModels(discoveryCtx, rt.Provider, agent.NewCommand(execPath, fixedArgs))
-	if err != nil {
-		d.reportModelListResult(ctx, rt, requestID, map[string]any{
-			"status": "failed",
-			"error":  err.Error(),
-		})
-		return
+		discoveryCtx := agent.WithModelDiscoveryLifecycle(ctx, d.daemonLifecycleCtx())
+		catalog, err = listModels(discoveryCtx, rt.Provider, agent.NewCommand(execPath, fixedArgs))
+		if err != nil {
+			d.reportModelListResult(ctx, rt, requestID, map[string]any{
+				"status": "failed",
+				"error":  err.Error(),
+			})
+			return
+		}
 	}
 	models := catalog.Models
 	if catalog.Fallback {

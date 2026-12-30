@@ -190,10 +190,34 @@ func durationUntilNextLocalMidnight(now time.Time) time.Duration {
 	return d
 }
 
+// probeOpenAIBYOKRateLimit turns a GET /models health check into the BYOK
+// quota-card snapshot. It never calls chat/completions, so periodic probing
+// does not spend the user's credits.
+func probeOpenAIBYOKRateLimit(ctx context.Context, cfg agent.OpenAICompatibleConfig) *agent.RateLimitSnapshot {
+	probe := agent.ProbeOpenAICompatibleModels(ctx, cfg)
+	level := strings.ToUpper(strings.TrimSpace(cfg.CapabilityLevel))
+	if level == "" {
+		level = "L1"
+	}
+	return &agent.RateLimitSnapshot{
+		Windows: []agent.RateLimitWindow{},
+		BYOK: &agent.RateLimitBYOK{
+			Provider:        "openai_compatible",
+			Status:          string(probe.Status),
+			Detail:          probe.Detail,
+			ModelCount:      probe.ModelCount,
+			DefaultModel:    strings.TrimSpace(cfg.DefaultModel),
+			CapabilityLevel: level,
+		},
+		ObservedAt: time.Now().UTC(),
+	}
+}
+
 type rateLimitProbeTarget struct {
 	key        string
 	provider   string
 	cmd        agent.Command
+	byok       *agent.OpenAICompatibleConfig
 	runtimeIDs []string
 }
 
@@ -221,7 +245,29 @@ func (d *Daemon) collectRateLimitProbeTargets(ctx context.Context) []rateLimitPr
 			continue
 		}
 		rt := d.findRuntime(id)
-		if rt == nil || !agent.SupportsRateLimitProbe(rt.Provider) {
+		if rt == nil {
+			continue
+		}
+		if rt.Provider == "openai_compatible" {
+			byokCfg, ok := d.byokConfigForRuntime(id)
+			if !ok {
+				continue
+			}
+			key := rt.Provider + "\x00" + rt.ProfileID
+			t, ok := byKey[key]
+			if !ok {
+				t = &rateLimitProbeTarget{
+					key:      key,
+					provider: rt.Provider,
+					byok:     &byokCfg,
+				}
+				byKey[key] = t
+				order = append(order, key)
+			}
+			t.runtimeIDs = append(t.runtimeIDs, rt.ID)
+			continue
+		}
+		if !agent.SupportsRateLimitProbe(rt.Provider) {
 			continue
 		}
 		var execPath string
@@ -273,7 +319,13 @@ func (d *Daemon) probeRateLimitsRound(ctx context.Context, state *rateLimitProbe
 		if state.skipped[target.key] {
 			continue
 		}
-		snap, err := probeRateLimits(ctx, target.provider, target.cmd)
+		var snap *agent.RateLimitSnapshot
+		var err error
+		if target.byok != nil {
+			snap = probeOpenAIBYOKRateLimit(ctx, *target.byok)
+		} else {
+			snap, err = probeRateLimits(ctx, target.provider, target.cmd)
+		}
 		if errors.Is(err, agent.ErrRateLimitProbePermanentSkip) {
 			state.skipped[target.key] = true
 			d.logger.Debug("rate limit probe permanently skipped for runtime target", "provider", target.provider)
@@ -283,7 +335,7 @@ func (d *Daemon) probeRateLimitsRound(ctx context.Context, state *rateLimitProbe
 			d.logger.Debug("rate limit probe failed", "provider", target.provider, "error", err)
 			continue
 		}
-		if snap == nil || (len(snap.Windows) == 0 && snap.Credits == nil) {
+		if snap == nil || (len(snap.Windows) == 0 && snap.Credits == nil && snap.BYOK == nil) {
 			continue
 		}
 		for _, runtimeID := range target.runtimeIDs {

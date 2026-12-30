@@ -18,6 +18,7 @@ const RATE_LIMIT_PROVIDERS = new Set([
   "dsh",
   "doubao",
   "workbuddy",
+  "openai_compatible",
 ]);
 
 export function runtimeReportsRateLimits(provider: string): boolean {

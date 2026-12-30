@@ -30,22 +30,41 @@ type RateLimitSnapshot struct {
 	// from the provider's billing endpoint (WorkBuddy). Like Usage, it is
 	// account-wide and must never be presented as this runtime's task spend.
 	AccountCredits *RateLimitAccountCredits `json:"account_credits,omitempty"`
+	// BYOK describes an openai_compatible runtime that has no subscription
+	// windows or CLI to probe. Status is the four-way health verdict and the
+	// local token counters are filled by the server from task_usage_hourly.
+	BYOK *RateLimitBYOK `json:"byok,omitempty"`
 	// ObservedAt is when the backend last merged an update into the snapshot.
 	ObservedAt time.Time `json:"observed_at"`
+}
+
+// RateLimitBYOK is the quota-card payload for an openai-compatible BYOK
+// runtime. The upstream platform does not expose an account balance API, so
+// the card reports reachability/auth/quota health plus this runtime's local
+// token consumption instead of inventing a balance.
+type RateLimitBYOK struct {
+	Provider         string `json:"provider,omitempty"`
+	Status           string `json:"status"`
+	Detail           string `json:"detail,omitempty"`
+	ModelCount       int    `json:"model_count,omitempty"`
+	DefaultModel     string `json:"default_model,omitempty"`
+	CapabilityLevel  string `json:"capability_level,omitempty"`
+	UsageTodayTokens int64  `json:"usage_today_tokens,omitempty"`
+	Usage30dTokens   int64  `json:"usage_30d_tokens,omitempty"`
 }
 
 // RateLimitAccountCredits is a provider-billed points balance broken down by
 // package (WorkBuddy). Credits never pretend to be a per-task token ledger.
 type RateLimitAccountCredits struct {
-	Provider      string                    `json:"provider,omitempty"`
-	Total         float64                   `json:"total"`
-	TotalSize     float64                   `json:"total_size"`
-	Used          float64                   `json:"used"`
-	Currency      string                    `json:"currency,omitempty"`
-	Enterprise    bool                      `json:"enterprise,omitempty"`
-	Packages      []RateLimitCreditPackage  `json:"packages,omitempty"`
-	NearestExpiry *time.Time                `json:"nearest_expiry,omitempty"`
-	UpdatedAt     time.Time                 `json:"updated_at"`
+	Provider      string                   `json:"provider,omitempty"`
+	Total         float64                  `json:"total"`
+	TotalSize     float64                  `json:"total_size"`
+	Used          float64                  `json:"used"`
+	Currency      string                   `json:"currency,omitempty"`
+	Enterprise    bool                     `json:"enterprise,omitempty"`
+	Packages      []RateLimitCreditPackage `json:"packages,omitempty"`
+	NearestExpiry *time.Time               `json:"nearest_expiry,omitempty"`
+	UpdatedAt     time.Time                `json:"updated_at"`
 }
 
 // RateLimitCreditPackage is one billing package row.

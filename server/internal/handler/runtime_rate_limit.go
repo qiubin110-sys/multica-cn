@@ -59,25 +59,64 @@ var rateLimitStatuses = map[string]bool{
 // field this server does not know, so the column only holds what readers
 // are built for.
 type runtimeRateLimitSnapshot struct {
-	PlanType   string                   `json:"plan_type,omitempty"`
-	Status     string                   `json:"status,omitempty"`
-	Windows    []runtimeRateLimitWindow `json:"windows"`
-	Credits    *runtimeRateLimitCredits `json:"credits,omitempty"`
+	PlanType       string                          `json:"plan_type,omitempty"`
+	Status         string                          `json:"status,omitempty"`
+	Windows        []runtimeRateLimitWindow        `json:"windows"`
+	Credits        *runtimeRateLimitCredits        `json:"credits,omitempty"`
 	Usage          *runtimeRateLimitUsage          `json:"usage,omitempty"`
 	AccountCredits *runtimeRateLimitAccountCredits `json:"account_credits,omitempty"`
+	BYOK           *runtimeRateLimitBYOK           `json:"byok,omitempty"`
 	ObservedAt     time.Time                       `json:"observed_at"`
 }
 
+// runtimeRateLimitBYOK is the BYOK runtime's quota-card snapshot. The
+// upstream OpenAI-compatible platform exposes no balance API, so Status is the
+// four-way health verdict and the token counters are this runtime's local
+// consumption, not an account balance.
+type runtimeRateLimitBYOK struct {
+	Provider         string `json:"provider,omitempty"`
+	Status           string `json:"status"`
+	Detail           string `json:"detail,omitempty"`
+	ModelCount       int    `json:"model_count,omitempty"`
+	DefaultModel     string `json:"default_model,omitempty"`
+	CapabilityLevel  string `json:"capability_level,omitempty"`
+	UsageTodayTokens int64  `json:"usage_today_tokens,omitempty"`
+	Usage30dTokens   int64  `json:"usage_30d_tokens,omitempty"`
+}
+
+var byokProbeStatuses = map[string]bool{
+	"available":       true,
+	"unreachable":     true,
+	"auth_invalid":    true,
+	"quota_exhausted": true,
+}
+
+func (b *runtimeRateLimitBYOK) normalize() bool {
+	if b == nil {
+		return true
+	}
+	if len(b.Provider) > maxRateLimitString || len(b.DefaultModel) > 120 ||
+		len(b.CapabilityLevel) > 8 || len(b.Detail) > maxRateLimitDetail ||
+		!byokProbeStatuses[b.Status] || b.ModelCount < 0 || b.ModelCount > 10000 ||
+		b.UsageTodayTokens < 0 || b.Usage30dTokens < 0 {
+		return false
+	}
+	if b.CapabilityLevel != "" && b.CapabilityLevel != "L0" && b.CapabilityLevel != "L1" {
+		return false
+	}
+	return true
+}
+
 type runtimeRateLimitAccountCredits struct {
-	Provider      string                           `json:"provider,omitempty"`
-	Total         float64                          `json:"total"`
-	TotalSize     float64                          `json:"total_size"`
-	Used          float64                          `json:"used"`
-	Currency      string                           `json:"currency,omitempty"`
-	Enterprise    bool                             `json:"enterprise,omitempty"`
-	Packages      []runtimeRateLimitCreditPackage  `json:"packages,omitempty"`
-	NearestExpiry *time.Time                       `json:"nearest_expiry,omitempty"`
-	UpdatedAt     time.Time                        `json:"updated_at"`
+	Provider      string                          `json:"provider,omitempty"`
+	Total         float64                         `json:"total"`
+	TotalSize     float64                         `json:"total_size"`
+	Used          float64                         `json:"used"`
+	Currency      string                          `json:"currency,omitempty"`
+	Enterprise    bool                            `json:"enterprise,omitempty"`
+	Packages      []runtimeRateLimitCreditPackage `json:"packages,omitempty"`
+	NearestExpiry *time.Time                      `json:"nearest_expiry,omitempty"`
+	UpdatedAt     time.Time                       `json:"updated_at"`
 }
 
 type runtimeRateLimitCreditPackage struct {
@@ -214,6 +253,9 @@ func (s *runtimeRateLimitSnapshot) normalize(now time.Time) bool {
 		// throw away the points-balance windows above.
 		s.AccountCredits = nil
 	}
+	if s.BYOK != nil && !s.BYOK.normalize() {
+		return false
+	}
 	if s.ObservedAt.After(now.Add(rateLimitClockSkew)) {
 		s.ObservedAt = now
 	}
@@ -319,6 +361,49 @@ func (h *Handler) runtimeRateLimitsVisible(ctx context.Context, rt db.AgentRunti
 	return len(all) == 0
 }
 
+// withBYOKUsage fills a BYOK snapshot's local token counters from
+// task_usage_hourly at read time. The upstream platform does not expose an
+// account balance API, so these counters describe what Multica itself ran
+// through this runtime: today and the trailing 30 calendar days in the
+// viewer's timezone. Any lookup failure leaves the snapshot untouched.
+func (h *Handler) withBYOKUsage(ctx context.Context, rt db.AgentRuntime, raw json.RawMessage, tz string) json.RawMessage {
+	if rt.Provider != "openai_compatible" || len(raw) == 0 {
+		return raw
+	}
+	var snap runtimeRateLimitSnapshot
+	if err := json.Unmarshal(raw, &snap); err != nil || snap.BYOK == nil {
+		return raw
+	}
+	rows, err := h.Queries.ListRuntimeUsage(ctx, db.ListRuntimeUsageParams{
+		RuntimeID: rt.ID,
+		Since:     pgtype.Timestamptz{Time: time.Now().AddDate(0, 0, -30), Valid: true},
+		Tz:        tz,
+	})
+	if err != nil {
+		slog.Warn("load BYOK usage for rate-limit snapshot failed", "runtime_id", uuidToString(rt.ID), "error", err)
+		return raw
+	}
+	today := time.Now().Format("2006-01-02")
+	if loc, err := time.LoadLocation(tz); err == nil && loc != nil {
+		today = time.Now().In(loc).Format("2006-01-02")
+	}
+	var todayTokens, totalTokens int64
+	for _, row := range rows {
+		tokens := row.InputTokens + row.OutputTokens
+		totalTokens += tokens
+		if row.Date.Valid && row.Date.Time.Format("2006-01-02") == today {
+			todayTokens += tokens
+		}
+	}
+	snap.BYOK.UsageTodayTokens = todayTokens
+	snap.BYOK.Usage30dTokens = totalTokens
+	enriched, err := json.Marshal(snap)
+	if err != nil {
+		return raw
+	}
+	return enriched
+}
+
 func (h *Handler) storeRuntimeRateLimits(w http.ResponseWriter, r *http.Request, rt db.AgentRuntime, logAttrKey, logAttrVal string) {
 	var req struct {
 		RateLimits *runtimeRateLimitSnapshot `json:"rate_limits"`
@@ -419,9 +504,12 @@ func (h *Handler) ListRuntimeRateLimits(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	allowed := make(map[string]struct{}, len(runtimes))
+	runtimeByID := make(map[string]db.AgentRuntime, len(runtimes))
 	for _, rt := range runtimes {
 		if h.canUseRuntimeForAgent(r, member, rt) && h.runtimeRateLimitsVisible(r.Context(), rt) {
-			allowed[uuidToString(rt.ID)] = struct{}{}
+			id := uuidToString(rt.ID)
+			allowed[id] = struct{}{}
+			runtimeByID[id] = rt
 		}
 	}
 	if len(allowed) == 0 {
@@ -437,11 +525,12 @@ func (h *Handler) ListRuntimeRateLimits(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "failed to load rate limits")
 		return
 	}
+	viewTZ := h.resolveViewingTZ(r)
 	result := make(map[string]json.RawMessage, len(rows))
 	for _, row := range rows {
 		rid := uuidToString(row.RuntimeID)
 		if _, ok := allowed[rid]; ok {
-			result[rid] = json.RawMessage(row.Snapshot)
+			result[rid] = h.withBYOKUsage(r.Context(), runtimeByID[rid], json.RawMessage(row.Snapshot), viewTZ)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rate_limits": result})
@@ -473,5 +562,5 @@ func (h *Handler) GetRuntimeRateLimits(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load rate limits")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rate_limits": json.RawMessage(row.Snapshot)})
+	writeJSON(w, http.StatusOK, map[string]any{"rate_limits": h.withBYOKUsage(r.Context(), rt, json.RawMessage(row.Snapshot), h.resolveViewingTZ(r))})
 }

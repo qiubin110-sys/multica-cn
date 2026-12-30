@@ -786,6 +786,26 @@
     "workbuddy_title": "WorkBuddy points",
     "workbuddy_caption": "Official WorkBuddy account points balance, refreshed after login; account-wide, not split by this runtime",
     "workbuddy_empty_title": "No WorkBuddy points yet",
-    "workbuddy_empty_hint": "Scan to log in on the WorkBuddy Account tab in agent settings to show the account points balance."
+    "workbuddy_empty_hint": "Scan to log in on the WorkBuddy Account tab in agent settings to show the account points balance.",
+    "byok_title": "Service status & usage",
+    "byok_caption": "From periodic probes and local token accounting; account balance is managed by the upstream platform",
+    "byok_status": "Status",
+    "byok_status_available": "Available",
+    "byok_status_unreachable": "Unreachable",
+    "byok_status_auth_invalid": "Invalid key",
+    "byok_status_quota_exhausted": "Quota exhausted",
+    "byok_models": "Available models",
+    "byok_models_count": "{{count}}",
+    "byok_default_model": "Default model",
+    "byok_capability": "Capability",
+    "byok_capability_l0": "L0 · Chat only",
+    "byok_capability_l1": "L1 · Tool calling",
+    "byok_local_usage": "Local usage",
+    "byok_usage_compact": "Today {{today}} · 30d {{month}} tokens",
+    "byok_usage_detail": "Today {{today}} tokens · last 30 days {{month}} tokens",
+    "byok_no_usage": "No calls yet",
+    "byok_note": "Account balance is managed by the upstream platform; this shows reachability and local token usage.",
+    "byok_empty_title": "No service status yet",
+    "byok_empty_hint": "Status and usage appear after the daemon completes a model probe."
   }
 }

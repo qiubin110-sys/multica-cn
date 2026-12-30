@@ -769,6 +769,26 @@
     "workbuddy_title": "WorkBuddy 積分",
     "workbuddy_caption": "來自 WorkBuddy 官方帳號積分餘額，登入後自動更新；為帳號全量，不按本執行時拆分",
     "workbuddy_empty_title": "還沒有 WorkBuddy 積分資料",
-    "workbuddy_empty_hint": "在智慧體設定的 WorkBuddy 帳號頁掃碼登入後，會自動顯示帳號積分餘額。"
+    "workbuddy_empty_hint": "在智慧體設定的 WorkBuddy 帳號頁掃碼登入後，會自動顯示帳號積分餘額。",
+    "byok_title": "服務狀態與用量",
+    "byok_caption": "來自週期探測與本機 Token 統計；帳戶餘額由上游平台管理",
+    "byok_status": "狀態",
+    "byok_status_available": "可用",
+    "byok_status_unreachable": "連不上",
+    "byok_status_auth_invalid": "Key 無效",
+    "byok_status_quota_exhausted": "額度耗盡",
+    "byok_models": "可用模型",
+    "byok_models_count": "{{count}} 個",
+    "byok_default_model": "預設模型",
+    "byok_capability": "能力等級",
+    "byok_capability_l0": "L0 · 僅對話",
+    "byok_capability_l1": "L1 · 工具呼叫",
+    "byok_local_usage": "本機用量",
+    "byok_usage_compact": "今日 {{today}} · 30 天 {{month}} tokens",
+    "byok_usage_detail": "今日 {{today}} tokens · 近 30 天 {{month}} tokens",
+    "byok_no_usage": "暫無呼叫",
+    "byok_note": "帳戶餘額由上游平台管理，此處顯示連通狀態與本機 Token 用量。",
+    "byok_empty_title": "還沒有服務狀態",
+    "byok_empty_hint": "守護程序完成一次模型探測後會自動顯示狀態與用量。"
   }
 }

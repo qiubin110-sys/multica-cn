@@ -57,6 +57,112 @@ type OpenAICompatibleProbeResult struct {
 	ModelCount int                         `json:"model_count,omitempty"`
 }
 
+type openAICompatibleModelEntry struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name"`
+	OwnedBy     string `json:"owned_by"`
+}
+
+// ListOpenAICompatibleModels reads GET {base_url}/models and maps the remote
+// catalog into the same Model shape CLI runtimes report. The model picker and
+// task preflight both consume this catalog, so BYOK runtimes no longer fail
+// with "no agent configured".
+func ListOpenAICompatibleModels(ctx context.Context, cfg OpenAICompatibleConfig) (Catalog, error) {
+	entries, result := fetchOpenAICompatibleModels(ctx, cfg)
+	if result.Status != OpenAICompatibleProbeAvailable {
+		if result.Detail == "" {
+			result.Detail = string(result.Status)
+		}
+		return Catalog{}, fmt.Errorf("openai_compatible models: %s", result.Detail)
+	}
+	defaultModel := strings.TrimSpace(cfg.DefaultModel)
+	models := make([]Model, 0, len(entries))
+	for _, entry := range entries {
+		if !openAICompatibleModelAllowed(cfg, entry.ID) {
+			continue
+		}
+		label := strings.TrimSpace(entry.DisplayName)
+		if label == "" {
+			label = entry.ID
+		}
+		models = append(models, Model{
+			ID:      entry.ID,
+			Label:   label,
+			Default: entry.ID == defaultModel,
+		})
+	}
+	return Catalog{Models: models}, nil
+}
+
+// ProbeOpenAICompatibleModels is the quota probe used by the periodic
+// rate-limit loop. It only reads /models so a healthy runtime does not spend
+// inference credits every ten minutes; the admin probe above still performs a
+// one-token chat to distinguish exhausted quota.
+func ProbeOpenAICompatibleModels(ctx context.Context, cfg OpenAICompatibleConfig) OpenAICompatibleProbeResult {
+	_, result := fetchOpenAICompatibleModels(ctx, cfg)
+	return result
+}
+
+func fetchOpenAICompatibleModels(ctx context.Context, cfg OpenAICompatibleConfig) ([]openAICompatibleModelEntry, OpenAICompatibleProbeResult) {
+	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
+	if err := validateOpenAIBaseURL(cfg.BaseURL, cfg.AllowPrivate); err != nil {
+		return nil, OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeUnreachable, Detail: err.Error()}
+	}
+	if cfg.APIKey == "" {
+		return nil, OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeAuthInvalid, Detail: "api_key is empty"}
+	}
+	client, err := newOpenAICompatibleHTTPClient(cfg)
+	if err != nil {
+		return nil, OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeUnreachable, Detail: err.Error()}
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, cfg.BaseURL+"/models", nil)
+	if err != nil {
+		return nil, OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeUnreachable, Detail: err.Error()}
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeUnreachable, Detail: "models request failed: " + err.Error()}
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeAuthInvalid, Detail: fmt.Sprintf("models HTTP %d", resp.StatusCode)}
+	}
+	if resp.StatusCode == http.StatusPaymentRequired || resp.StatusCode == http.StatusTooManyRequests {
+		return nil, OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeQuota, Detail: fmt.Sprintf("models HTTP %d: %s", resp.StatusCode, openAIBriefError(raw))}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeUnreachable, Detail: fmt.Sprintf("models HTTP %d: %s", resp.StatusCode, openAIBriefError(raw))}
+	}
+	var payload struct {
+		Data []openAICompatibleModelEntry `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeUnreachable, Detail: "models response is not valid JSON: " + err.Error()}
+	}
+	seen := make(map[string]struct{}, len(payload.Data))
+	entries := make([]openAICompatibleModelEntry, 0, len(payload.Data))
+	for _, item := range payload.Data {
+		if item.ID == "" {
+			continue
+		}
+		if _, dup := seen[item.ID]; dup {
+			continue
+		}
+		seen[item.ID] = struct{}{}
+		entries = append(entries, item)
+		if len(entries) >= 1000 {
+			break
+		}
+	}
+	return entries, OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeAvailable, Detail: "models ok", ModelCount: len(entries)}
+}
+
 // openAICompatibleTestTLSConfig is set only by tests using httptest's TLS
 // certificate. Production always verifies certificates.
 var openAICompatibleTestTLSConfig *tls.Config
@@ -454,50 +560,17 @@ func ProbeOpenAICompatible(ctx context.Context, cfg OpenAICompatibleConfig) Open
 	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
 	cfg.DefaultModel = strings.TrimSpace(cfg.DefaultModel)
-	if err := validateOpenAIBaseURL(cfg.BaseURL, cfg.AllowPrivate); err != nil {
-		return OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeUnreachable, Detail: err.Error()}
+	_, result := fetchOpenAICompatibleModels(ctx, cfg)
+	if result.Status != OpenAICompatibleProbeAvailable {
+		return result
 	}
-	if cfg.APIKey == "" {
-		return OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeAuthInvalid, Detail: "api_key is empty"}
+	modelCount := result.ModelCount
+	if cfg.DefaultModel == "" {
+		return OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeAvailable, Detail: "models ok", ModelCount: modelCount}
 	}
 	client, err := newOpenAICompatibleHTTPClient(cfg)
 	if err != nil {
-		return OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeUnreachable, Detail: err.Error()}
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, cfg.BaseURL+"/models", nil)
-	if err != nil {
-		return OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeUnreachable, Detail: err.Error()}
-	}
-	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeUnreachable, Detail: "models request failed: " + err.Error()}
-	}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeAuthInvalid, Detail: fmt.Sprintf("models HTTP %d", resp.StatusCode)}
-	}
-	if resp.StatusCode == http.StatusPaymentRequired || resp.StatusCode == http.StatusTooManyRequests {
-		return OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeQuota, Detail: fmt.Sprintf("models HTTP %d: %s", resp.StatusCode, openAIBriefError(raw))}
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeUnreachable, Detail: fmt.Sprintf("models HTTP %d: %s", resp.StatusCode, openAIBriefError(raw))}
-	}
-	modelCount := 0
-	var models struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(raw, &models) == nil {
-		modelCount = len(models.Data)
-	}
-	if cfg.DefaultModel == "" {
-		return OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeAvailable, Detail: "models ok", ModelCount: modelCount}
+		return OpenAICompatibleProbeResult{Status: OpenAICompatibleProbeUnreachable, Detail: err.Error(), ModelCount: modelCount}
 	}
 
 	// /models cannot prove billing/quota. A one-token chat call is the

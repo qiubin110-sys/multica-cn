@@ -102,6 +102,8 @@ export type {
   RuntimeRateLimitStatus,
   RuntimeRateLimitWindow,
   RuntimeRateLimits,
+  RuntimeRateLimitBYOK,
+  RuntimeRateLimitBYOKStatus,
   RuntimeRateLimitAccountCredits,
   RuntimeRateLimitCreditPackage,
   RuntimeRateLimitUsage,

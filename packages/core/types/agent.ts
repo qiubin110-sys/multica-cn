@@ -1306,7 +1306,30 @@ export interface RuntimeRateLimits {
    * from this runtime's task activity usage.
    */
   account_credits?: RuntimeRateLimitAccountCredits;
+  /**
+   * BYOK (openai_compatible) runtime status: the four-way probe verdict, model
+   * catalog size and local token counters. The upstream platform has no
+   * account-balance API, so this is health + local consumption, not a wallet.
+   */
+  byok?: RuntimeRateLimitBYOK;
   observed_at: string;
+}
+
+export type RuntimeRateLimitBYOKStatus =
+  | "available"
+  | "unreachable"
+  | "auth_invalid"
+  | "quota_exhausted";
+
+export interface RuntimeRateLimitBYOK {
+  provider?: string;
+  status: RuntimeRateLimitBYOKStatus;
+  detail?: string;
+  model_count?: number;
+  default_model?: string;
+  capability_level?: "L0" | "L1" | string;
+  usage_today_tokens?: number;
+  usage_30d_tokens?: number;
 }
 
 export interface RuntimeRateLimitAccountCredits {

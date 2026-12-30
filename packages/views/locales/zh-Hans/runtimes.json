@@ -769,6 +769,26 @@
     "workbuddy_title": "WorkBuddy 积分",
     "workbuddy_caption": "来自 WorkBuddy 官方账号积分余额，登录后自动更新；为账号全量，不按本运行时拆分",
     "workbuddy_empty_title": "还没有 WorkBuddy 积分数据",
-    "workbuddy_empty_hint": "在智能体配置的 WorkBuddy 账号页扫码登录后，会自动显示账号积分余额。"
+    "workbuddy_empty_hint": "在智能体配置的 WorkBuddy 账号页扫码登录后，会自动显示账号积分余额。",
+    "byok_title": "服务状态与用量",
+    "byok_caption": "来自周期探测与本机 Token 统计；账户余额由上游平台管理",
+    "byok_status": "状态",
+    "byok_status_available": "可用",
+    "byok_status_unreachable": "连不上",
+    "byok_status_auth_invalid": "Key 无效",
+    "byok_status_quota_exhausted": "额度耗尽",
+    "byok_models": "可用模型",
+    "byok_models_count": "{{count}} 个",
+    "byok_default_model": "默认模型",
+    "byok_capability": "能力等级",
+    "byok_capability_l0": "L0 · 仅对话",
+    "byok_capability_l1": "L1 · 工具调用",
+    "byok_local_usage": "本机用量",
+    "byok_usage_compact": "今日 {{today}} · 30 天 {{month}} tokens",
+    "byok_usage_detail": "今日 {{today}} tokens · 近 30 天 {{month}} tokens",
+    "byok_no_usage": "暂无调用",
+    "byok_note": "账户余额由上游平台管理，此处显示连通状态与本机 Token 用量。",
+    "byok_empty_title": "还没有服务状态",
+    "byok_empty_hint": "守护进程完成一次模型探测后会自动显示状态与用量。"
   }
 }

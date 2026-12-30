@@ -31,6 +31,7 @@ import { useT, useTimeAgo } from "../../i18n";
 import { useViewingTimezone } from "../../common/use-viewing-timezone";
 import { ObjectSection, ObjectSectionCard, ObjectSectionEmpty } from "../../layout/object-page";
 import { CollectionEmptyValue } from "../../layout/collection-list";
+import { BYOKQuotaDetails } from "./byok-quota";
 
 // Runtime rate limits (MUL-9427 / MUL-11840): the plan windows of the account
 // the runtime's agent CLI runs under, as the CLI last reported them. The detail
@@ -318,20 +319,23 @@ export function RateLimitSection({ runtime, children }: { runtime: AgentRuntime;
   const { data, isLoading } = useQuery(runtimeRateLimitsOptions(runtime.id));
   const isDoubao = runtime.provider === "doubao";
   const isWorkbuddy = runtime.provider === "workbuddy";
+  const isBYOK = runtime.provider === "openai_compatible";
   const providerKind = isDoubao ? "doubao" : isWorkbuddy ? "workbuddy" : "generic";
   return (
     <>
       <ObjectSection
         title={
-          isDoubao
-            ? t(($) => $.rate_limits.doubao_title)
-            : isWorkbuddy
-              ? t(($) => $.rate_limits.workbuddy_title)
-              : t(($) => $.rate_limits.title)
+          isBYOK
+            ? t(($) => $.rate_limits.byok_title)
+            : isDoubao
+              ? t(($) => $.rate_limits.doubao_title)
+              : isWorkbuddy
+                ? t(($) => $.rate_limits.workbuddy_title)
+                : t(($) => $.rate_limits.title)
         }
       >
         {isLoading ? <Skeleton className="h-32 w-full rounded-lg" /> : (
-          <RateLimitBody rateLimits={data?.rate_limits ?? null} providerKind={providerKind} />
+          <RateLimitBody rateLimits={data?.rate_limits ?? null} providerKind={providerKind} isBYOK={isBYOK} />
         )}
       </ObjectSection>
       {!isLoading && children}
@@ -343,10 +347,12 @@ function RateLimitBody({
   rateLimits,
   isDoubao = false,
   providerKind = isDoubao ? "doubao" : "generic",
+  isBYOK = false,
 }: {
   rateLimits: RuntimeRateLimits | null;
   isDoubao?: boolean;
   providerKind?: "doubao" | "workbuddy" | "generic";
+  isBYOK?: boolean;
 }) {
   const isWorkbuddy = providerKind === "workbuddy";
   const text = useRateLimitText();
@@ -355,6 +361,31 @@ function RateLimitBody({
   const views = useWindowViews(rateLimits, now);
   const credits = rateLimits?.credits;
   const showCredits = hasActiveRateLimitCredits(credits);
+  if (isBYOK) {
+    if (!rateLimits?.byok) {
+      return (
+        <ObjectSectionEmpty
+          icon={Gauge}
+          title={text.t(($) => $.rate_limits.byok_empty_title)}
+          description={text.t(($) => $.rate_limits.byok_empty_hint)}
+        />
+      );
+    }
+    return (
+      <ObjectSectionCard>
+        <div className="flex min-w-0 items-center gap-2 px-4 py-3 text-caption text-muted-foreground">
+          <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 font-medium text-foreground">
+            BYOK
+          </span>
+          <span className="min-w-0 truncate">{text.t(($) => $.rate_limits.byok_caption)}</span>
+          <span className="ml-auto shrink-0 tabular-nums">
+            {text.t(($) => $.rate_limits.updated, { ago: timeAgo(rateLimits.observed_at) })}
+          </span>
+        </div>
+        <BYOKQuotaDetails byok={rateLimits.byok} variant="detail" />
+      </ObjectSectionCard>
+    );
+  }
   // DeepSeek Harness (pay-as-you-go): one window bar shows today's spend against
   // today's starting balance (current balance + today's spend). Total quota sits
   // in the secondary slot; the subline carries today's spend and remaining balance.

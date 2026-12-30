@@ -130,6 +130,36 @@ func TestOpenAICompatibleProbeFourStates(t *testing.T) {
 	})
 }
 
+func TestListOpenAICompatibleModels(t *testing.T) {
+	srv, _ := withOpenAIRecordingServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/models" || r.Header.Get("Authorization") != "Bearer sk-list" {
+			http.Error(w, "unexpected request", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"model-b","display_name":"Model B"},{"id":"model-a"},{"id":"model-b"}]}`))
+	})
+	catalog, err := ListOpenAICompatibleModels(context.Background(), OpenAICompatibleConfig{
+		BaseURL: srv.URL, APIKey: "sk-list", DefaultModel: "model-a", AllowPrivate: true,
+	})
+	if err != nil {
+		t.Fatalf("ListOpenAICompatibleModels: %v", err)
+	}
+	if len(catalog.Models) != 2 {
+		t.Fatalf("models = %+v, want 2 deduplicated entries", catalog.Models)
+	}
+	if catalog.Models[0].ID != "model-b" || catalog.Models[0].Label != "Model B" || catalog.Models[0].Default {
+		t.Fatalf("first model = %+v", catalog.Models[0])
+	}
+	if catalog.Models[1].ID != "model-a" || !catalog.Models[1].Default {
+		t.Fatalf("second model = %+v, want default model-a", catalog.Models[1])
+	}
+	if _, err := ListOpenAICompatibleModels(context.Background(), OpenAICompatibleConfig{
+		BaseURL: srv.URL, APIKey: "bad", DefaultModel: "model-a", AllowPrivate: true,
+	}); err == nil {
+		t.Fatal("expected auth error for a rejected key")
+	}
+}
+
 func TestOpenAICompatibleSSRFPolicy(t *testing.T) {
 	if err := validateOpenAIBaseURL("http://example.com/v1", false); err == nil {
 		t.Fatal("http base_url must be rejected")
