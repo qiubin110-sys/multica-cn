@@ -273,7 +273,7 @@ func (b *openaiCompatibleBackend) runLoop(
 			}
 			output = truncateOpenAIOutput(output, openAICompatibleToolOutputCap)
 			trySend(msgCh, Message{Type: MessageToolResult, Tool: tc.Function.Name, CallID: callID, Output: output})
-			messages = append(messages, openAIChatMessage{Role: "tool", ToolCallID: callID, Name: tc.Function.Name, Content: output})
+			messages = append(messages, openAIChatMessage{Role: "tool", ToolCallID: callID, Content: output})
 			if strings.TrimSpace(output) != "" && !strings.HasPrefix(output, "tool error:") {
 				progress = true
 			}
@@ -561,7 +561,6 @@ type openAIChatMessage struct {
 	Content    string           `json:"content"`
 	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string           `json:"tool_call_id,omitempty"`
-	Name       string           `json:"name,omitempty"`
 }
 
 type openAIToolCall struct {
@@ -912,7 +911,7 @@ func openAICompatibleToolDefinitions() []openAIToolDef {
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 	boolean := func(desc string) map[string]any { return map[string]any{"type": "boolean", "description": desc} }
 	return []openAIToolDef{
-		mk("shell", "Run a shell command in the task workspace. Output is captured and truncated to a safe size.", map[string]any{
+		mk("shell", "Run a shell command in the task workspace. Output is captured and truncated to a safe size. On Windows this executes cmd.exe (not PowerShell): use direct commands such as `multica issue get ...`, `%VAR%` for environment variables, and do NOT prefix commands with `&`.", map[string]any{
 			"command":     str("Shell command to execute"),
 			"timeout_sec": map[string]any{"type": "integer", "description": "Optional timeout in seconds (1-300, default 60)"},
 		}, []string{"command"}),
@@ -963,7 +962,7 @@ func runOpenAIShellCommand(parent context.Context, workdir string, extraEnv map[
 	defer cancel()
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "cmd.exe", "/C", command)
+		cmd = exec.CommandContext(ctx, "cmd.exe", "/C", "chcp 65001>nul & "+command)
 	} else {
 		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	}
