@@ -43,14 +43,15 @@ type RateLimitSnapshot struct {
 // the card reports reachability/auth/quota health plus this runtime's local
 // token consumption instead of inventing a balance.
 type RateLimitBYOK struct {
-	Provider         string `json:"provider,omitempty"`
-	Status           string `json:"status"`
-	Detail           string `json:"detail,omitempty"`
-	ModelCount       int    `json:"model_count,omitempty"`
-	DefaultModel     string `json:"default_model,omitempty"`
-	CapabilityLevel  string `json:"capability_level,omitempty"`
-	UsageTodayTokens int64  `json:"usage_today_tokens,omitempty"`
-	Usage30dTokens   int64  `json:"usage_30d_tokens,omitempty"`
+	Provider              string `json:"provider,omitempty"`
+	Status                string `json:"status"`
+	Detail                string `json:"detail,omitempty"`
+	ModelCount            int    `json:"model_count,omitempty"`
+	DefaultModel          string `json:"default_model,omitempty"`
+	CapabilityLevel       string `json:"capability_level,omitempty"`
+	UsageTodayTokens      int64  `json:"usage_today_tokens,omitempty"`
+	UsageTodayLimitTokens int64  `json:"usage_today_limit_tokens,omitempty"`
+	Usage30dTokens        int64  `json:"usage_30d_tokens,omitempty"`
 }
 
 // RateLimitAccountCredits is a provider-billed points balance broken down by

@@ -30,7 +30,7 @@ import { useT, useTimeAgo } from "../../i18n";
 import { RAIL_ICON_BUTTON_CLASS } from "../../layout/rail-styles";
 import { useNavigation } from "../../navigation";
 import { ProviderLogo } from "./provider-logo";
-import { BYOKQuotaDetails } from "./byok-quota";
+import { BYOKQuotaMeter } from "./byok-quota";
 import {
   TEXT_TONE,
   useMinuteTick,
@@ -316,7 +316,7 @@ function PopoverRuntimeCard({
 
       <div className="space-y-2.5 pl-[22px]">
         {entry.rateLimits.byok ? (
-          <BYOKQuotaDetails byok={entry.rateLimits.byok} variant="popover" />
+          <BYOKQuotaMeter byok={entry.rateLimits.byok} muted={muted} />
         ) : (
           <>
             {entry.views.map((view, idx) => (

@@ -835,11 +835,10 @@
     "byok_capability_l0": "L0 · Chat only",
     "byok_capability_l1": "L1 · Tool calling",
     "byok_local_usage": "Local usage",
-    "byok_usage_compact": "Today {{today}} · 30d {{month}} tokens",
     "byok_usage_detail": "Today {{today}} tokens · last 30 days {{month}} tokens",
-    "byok_no_usage": "No calls yet",
     "byok_note": "Account balance is managed by the upstream platform; this shows reachability and local token usage.",
     "byok_empty_title": "No service status yet",
-    "byok_empty_hint": "Status and usage appear after the daemon completes a model probe."
+    "byok_empty_hint": "Status and usage appear after the daemon completes a model probe.",
+    "byok_today_usage": "Today {{tokens}}"
   }
 }

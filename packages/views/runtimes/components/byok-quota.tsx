@@ -36,17 +36,89 @@ export function BYOKStatusBadge({ status }: { status: RuntimeRateLimitBYOK["stat
 }
 
 /**
- * Quota-card body for an openai_compatible BYOK runtime. Shows the four-way
- * probe verdict plus this runtime's local token consumption. The upstream
- * platform has no account-balance API, so no wallet numbers are fabricated.
+ * Compact quota-rail meter for an openai_compatible custom runtime: model ID
+ * on the left, today's token usage on the right, and the same thin bar as the
+ * CLI quota rows. When the upstream exposes no total quota the bar fills to
+ * 100%; when `usage_today_limit_tokens` is known it shows real used/limit.
  */
-export function BYOKQuotaDetails({
+export function BYOKQuotaMeter({
   byok,
-  variant,
+  muted,
 }: {
   byok: RuntimeRateLimitBYOK;
-  variant: "popover" | "detail";
+  muted?: boolean;
 }) {
+  const { t } = useT("runtimes");
+  const model = byok.default_model?.trim() || "—";
+  const used = byok.usage_today_tokens ?? 0;
+  const limit = byok.usage_today_limit_tokens ?? 0;
+  const hasLimit = limit > 0;
+  const usedPercent = hasLimit ? Math.min(100, Math.max(0, (used / limit) * 100)) : 100;
+  const over = hasLimit && used > limit;
+  const near = hasLimit && usedPercent >= 85;
+  const fill = muted
+    ? "bg-muted-foreground/35"
+    : over
+      ? "bg-destructive"
+      : near
+        ? "bg-warning"
+        : "bg-foreground/55";
+  const usageLabel = t(($) => $.rate_limits.byok_today_usage, {
+    tokens: formatBYOKTokens(used),
+  });
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-baseline justify-between gap-3 text-caption">
+        <span
+          className={cn(
+            "truncate",
+            muted ? "text-muted-foreground" : "text-foreground",
+          )}
+        >
+          {model}
+        </span>
+        <span
+          className={cn(
+            "shrink-0 font-medium tabular-nums",
+            muted
+              ? "text-muted-foreground"
+              : over
+                ? "text-destructive"
+                : near
+                  ? "text-warning"
+                  : "text-muted-foreground",
+          )}
+        >
+          {usageLabel}
+        </span>
+      </div>
+      <div
+        role="meter"
+        aria-label={model}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(usedPercent)}
+        className="relative h-1 w-full rounded-full bg-foreground/10"
+      >
+        <div
+          className={cn(
+            "absolute inset-y-0 left-0 rounded-full transition-[width,background-color] duration-200 ease-ui-out motion-reduce:transition-none",
+            fill,
+          )}
+          style={{ width: `${usedPercent}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Detailed BYOK section for the runtime detail page (not the quota rail).
+ * Shows the four-way probe verdict, model catalog summary, capability level
+ * and local token consumption.
+ */
+export function BYOKQuotaDetails({ byok }: { byok: RuntimeRateLimitBYOK }) {
   const { t } = useT("runtimes");
   const models = byok.model_count ?? 0;
   const defaultModel = byok.default_model?.trim() ?? "";
@@ -54,44 +126,12 @@ export function BYOKQuotaDetails({
     byok.capability_level === "L0"
       ? t(($) => $.rate_limits.byok_capability_l0)
       : t(($) => $.rate_limits.byok_capability_l1);
-  const today = formatBYOKTokens(byok.usage_today_tokens);
+  const limit = byok.usage_today_limit_tokens ?? 0;
+  const today =
+    limit > 0
+      ? `${formatBYOKTokens(byok.usage_today_tokens)} / ${formatBYOKTokens(limit)}`
+      : formatBYOKTokens(byok.usage_today_tokens);
   const month = formatBYOKTokens(byok.usage_30d_tokens);
-  const hasUsage = (byok.usage_today_tokens ?? 0) > 0 || (byok.usage_30d_tokens ?? 0) > 0;
-
-  if (variant === "popover") {
-    return (
-      <div className="space-y-1.5 text-caption">
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-muted-foreground">{t(($) => $.rate_limits.byok_status)}</span>
-          <BYOKStatusBadge status={byok.status} />
-        </div>
-        <div className="flex items-center justify-between gap-3">
-          <span className="shrink-0 text-muted-foreground">{t(($) => $.rate_limits.byok_models)}</span>
-          <span className="min-w-0 truncate text-right tabular-nums text-foreground">
-            {t(($) => $.rate_limits.byok_models_count, { count: models })}
-            {defaultModel && (
-              <span className="ml-1 text-micro text-muted-foreground">{defaultModel}</span>
-            )}
-          </span>
-        </div>
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-muted-foreground">{t(($) => $.rate_limits.byok_capability)}</span>
-          <span className="text-foreground">{capability}</span>
-        </div>
-        <div className="flex items-center justify-between gap-3">
-          <span className="shrink-0 text-muted-foreground">{t(($) => $.rate_limits.byok_local_usage)}</span>
-          <span className="min-w-0 truncate text-right tabular-nums text-foreground">
-            {hasUsage
-              ? t(($) => $.rate_limits.byok_usage_compact, { today, month })
-              : t(($) => $.rate_limits.byok_no_usage)}
-          </span>
-        </div>
-        <p className="pt-0.5 text-micro leading-relaxed text-muted-foreground">
-          {t(($) => $.rate_limits.byok_note)}
-        </p>
-      </div>
-    );
-  }
 
   return (
     <div className="divide-y divide-border/50">

@@ -784,11 +784,10 @@
     "byok_capability_l0": "L0 · 仅对话",
     "byok_capability_l1": "L1 · 工具调用",
     "byok_local_usage": "本机用量",
-    "byok_usage_compact": "今日 {{today}} · 30 天 {{month}} tokens",
     "byok_usage_detail": "今日 {{today}} tokens · 近 30 天 {{month}} tokens",
-    "byok_no_usage": "暂无调用",
     "byok_note": "账户余额由上游平台管理，此处显示连通状态与本机 Token 用量。",
     "byok_empty_title": "还没有服务状态",
-    "byok_empty_hint": "守护进程完成一次模型探测后会自动显示状态与用量。"
+    "byok_empty_hint": "守护进程完成一次模型探测后会自动显示状态与用量。",
+    "byok_today_usage": "今日 {{tokens}}"
   }
 }

@@ -74,14 +74,15 @@ type runtimeRateLimitSnapshot struct {
 // four-way health verdict and the token counters are this runtime's local
 // consumption, not an account balance.
 type runtimeRateLimitBYOK struct {
-	Provider         string `json:"provider,omitempty"`
-	Status           string `json:"status"`
-	Detail           string `json:"detail,omitempty"`
-	ModelCount       int    `json:"model_count,omitempty"`
-	DefaultModel     string `json:"default_model,omitempty"`
-	CapabilityLevel  string `json:"capability_level,omitempty"`
-	UsageTodayTokens int64  `json:"usage_today_tokens,omitempty"`
-	Usage30dTokens   int64  `json:"usage_30d_tokens,omitempty"`
+	Provider              string `json:"provider,omitempty"`
+	Status                string `json:"status"`
+	Detail                string `json:"detail,omitempty"`
+	ModelCount            int    `json:"model_count,omitempty"`
+	DefaultModel          string `json:"default_model,omitempty"`
+	CapabilityLevel       string `json:"capability_level,omitempty"`
+	UsageTodayTokens      int64  `json:"usage_today_tokens,omitempty"`
+	UsageTodayLimitTokens int64  `json:"usage_today_limit_tokens,omitempty"`
+	Usage30dTokens        int64  `json:"usage_30d_tokens,omitempty"`
 }
 
 var byokProbeStatuses = map[string]bool{
@@ -98,7 +99,7 @@ func (b *runtimeRateLimitBYOK) normalize() bool {
 	if len(b.Provider) > maxRateLimitString || len(b.DefaultModel) > 120 ||
 		len(b.CapabilityLevel) > 8 || len(b.Detail) > maxRateLimitDetail ||
 		!byokProbeStatuses[b.Status] || b.ModelCount < 0 || b.ModelCount > 10000 ||
-		b.UsageTodayTokens < 0 || b.Usage30dTokens < 0 {
+		b.UsageTodayTokens < 0 || b.UsageTodayLimitTokens < 0 || b.Usage30dTokens < 0 {
 		return false
 	}
 	if b.CapabilityLevel != "" && b.CapabilityLevel != "L0" && b.CapabilityLevel != "L1" {

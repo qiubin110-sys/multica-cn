@@ -382,7 +382,7 @@ function RateLimitBody({
             {text.t(($) => $.rate_limits.updated, { ago: timeAgo(rateLimits.observed_at) })}
           </span>
         </div>
-        <BYOKQuotaDetails byok={rateLimits.byok} variant="detail" />
+        <BYOKQuotaDetails byok={rateLimits.byok} />
       </ObjectSectionCard>
     );
   }
