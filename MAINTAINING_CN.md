@@ -19,13 +19,13 @@
   - 触发：推送到 `multica-cn`、针对 `multica-cn` 的 PR、手动触发。
   - 内容：Go 编译、CN 相关后端测试、前端 typecheck / 定向测试 / Web 构建。
 - **CN Daily Maintenance**（`.github/workflows/cn-daily-maintenance.yml`）
-  - 每天 19:17（Asia/Shanghai）运行。
-  - 检查上游新 Release；有新版时创建/更新 `upstream-sync` 提醒 Issue。
+  - 每天 20:17（Asia/Shanghai）运行。
+  - 检查上游新 Release；有新版时创建/更新 `upstream-sync` 提醒 Issue。发布说明命中安全漏洞、破坏性变更、数据丢失或严重崩溃等关键词时，自动标记 `priority-high` 并列出命中片段，提醒优先评估是否需要提前同步；普通版本只记录、不自动合并，攒到周六批次处理。
   - 自动归集最近 24 小时的 Issue 和评论，更新 `[反馈归集] Multica CN 每日待处理`，并给无标签 Issue 补 `needs-triage`。
-  - 上游贡献板块只初筛 `open` 且他人最新回复晚于我们最新回复的 Issue / PR，只列编号和完整原标题，不展示英文原文；每日 20:05 本地维护任务用中文写明“中文说明”和“需要你做什么”，并剔除仅通知、已解决、无需回复项。
+  - 上游贡献板块只初筛 `open` 且他人最新回复晚于我们最新回复的 Issue / PR，只列编号和完整原标题，不展示英文原文；每日 20:47 本地维护任务用中文写明“中文说明”和“需要你做什么”，并剔除仅通知、已解决、无需回复项。
 - **CN Weekly Maintenance**（`.github/workflows/cn-weekly-maintenance.yml`）
-  - 每周六 19:37（Asia/Shanghai）运行。
-  - 创建 `[每周维护] 上游同步与反馈处理 (YYYY-MM-DD)` 任务 Issue，列出上游新提交和待处理反馈。
+  - 每周六 20:27（Asia/Shanghai）运行。
+  - 创建 `[每周维护] 上游同步与反馈处理 (YYYY-MM-DD)` 任务 Issue，列出上游新提交和待处理反馈，并提醒优先评估 `priority-high` 上游同步 Issue。
 
 自动化只负责检测、归集和建任务，**不会自动合并上游、自动改代码或自动发版**。
 
@@ -121,7 +121,8 @@ pwsh -File scripts\windows-release-assets.ps1 -Tag v0.18.0-cn.2 -SkipInstall -Up
 ## 发布节奏
 
 - 版本号建议：`vX.Y.Z-cn.N`，例如 `v0.17.4-cn.1`，每次 CN 修复递增 `N`。
-- 发布节拍：官方实际 Release 集中在工作日北京时间 17:00–18:30；CN 自动维护定在每日 19:17、每周六 19:37，周末进行上游同步与维护。
+- 发布节拍：官方实际 Release 集中在工作日北京时间 17:00–18:30；CN 自动维护统一安排在 20:00 后：每日检测 20:17、每周六同步任务 20:27、本地维护任务 20:47，周末进行上游同步与维护。
+- 上游版本通常每天发布多个小版本；CN 不逐版本追更，普通更新按周六集中同步和发版，只有安全漏洞、破坏性迁移或严重崩溃等高优先级更新由每日检测标记 `priority-high` 后评估是否提前同步。
 - 发布前必须 CN CI 通过，并在 release notes 中写清：
   - 基于哪个上游版本/提交
   - 本版本 CN 改动

@@ -2,8 +2,8 @@ name: CN Daily Maintenance
 
 on:
   schedule:
-    # 每天 11:17 UTC = 19:17 Asia/Shanghai（官方常规发布窗口约 17:00–18:30，CN 晚约 1 小时）
-    - cron: "17 11 * * *"
+    # 每天 12:17 UTC = 20:17 Asia/Shanghai（统一在 20:00 后处理；官方常规发布窗口约 17:00–18:30）
+    - cron: "17 12 * * *"
   workflow_dispatch:
 
 permissions:
@@ -61,6 +61,17 @@ jobs:
             }
 
             const releaseChanged = Boolean(latest && latest.tag_name !== baseline.release_tag);
+            const releaseBody = (latest && latest.body) || '';
+            const highRiskPattern = /(security|vulnerabilit|CVE-\d{4}-\d{2,}|breaking(?:[- ]change)?|data loss|data corruption|panic|crash|hotfix|remote code execution|\brce\b)/i;
+            const highRiskMatches = releaseBody
+              .split(/\r?\n/)
+              .map((line) => line.replace(/^[\s*>-]+/, '').trim())
+              .filter((line) => line && highRiskPattern.test(line))
+              .slice(0, 5);
+            const highRisk = highRiskMatches.length > 0;
+            const priorityText = highRisk
+              ? '高优先级（命中安全/破坏性变更/严重崩溃关键词，请评估是否需要在周六前提前同步；不自动合并或发版）'
+              : '普通（按周六批次处理）';
             await core.summary
               .addHeading('上游更新检测')
               .addRaw([
@@ -69,6 +80,7 @@ jobs:
                 `- 上游最新 Release：\`${latest ? latest.tag_name : 'unknown'}\``,
                 `- 上游 main：\`${headSha || 'unknown'}\`（领先基线 ${aheadBy === null ? 'unknown' : aheadBy} 个提交）`,
                 `- 检测到新 Release：${releaseChanged ? '是' : '否'}`,
+                `- 重要级别：${releaseChanged ? priorityText : '无需判断'}`,
               ].join('\n'))
               .write();
 
@@ -85,6 +97,20 @@ jobs:
               per_page: 100,
             });
             const existing = openIssues.find((issue) => !issue.pull_request && issue.title === title);
+            if (highRisk) {
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name: 'priority-high' });
+              } catch (error) {
+                if (error.status !== 404) throw error;
+                await github.rest.issues.createLabel({
+                  owner,
+                  repo,
+                  name: 'priority-high',
+                  color: 'd73a4a',
+                  description: '上游高优先级更新，需要尽快评估',
+                });
+              }
+            }
             const body = [
               '## 上游发布新版本',
               '',
@@ -93,6 +119,10 @@ jobs:
               `- 上游 main：\`${headSha || 'unknown'}\``,
               `- 相对当前基线：${aheadBy === null ? 'unknown' : aheadBy} 个提交`,
               `- 当前基线：\`${baseline.release_tag}\` / \`${baseline.commit}\``,
+              `- 重要级别：${priorityText}`,
+              ...(highRiskMatches.length > 0
+                ? ['', '### 命中关键词的发布说明片段（仅用于人工判断）', ...highRiskMatches.map((line) => `- ${line}`)]
+                : []),
               '',
               '## 处理清单',
               '- [ ] 将上游最新版本合并到 `upstream-sync` 并解决冲突',
@@ -110,6 +140,25 @@ jobs:
                 issue_number: existing.number,
                 body,
               });
+              if (highRisk) {
+                await github.rest.issues.addLabels({
+                  owner,
+                  repo,
+                  issue_number: existing.number,
+                  labels: ['priority-high'],
+                });
+              } else {
+                try {
+                  await github.rest.issues.removeLabel({
+                    owner,
+                    repo,
+                    issue_number: existing.number,
+                    name: 'priority-high',
+                  });
+                } catch (error) {
+                  if (error.status !== 404) throw error;
+                }
+              }
               core.info(`Updated upstream alert issue #${existing.number}`);
             } else {
               const payload = {
@@ -117,7 +166,7 @@ jobs:
                 repo,
                 title,
                 body,
-                labels: ['upstream-sync', 'maintenance'],
+                labels: ['upstream-sync', 'maintenance', ...(highRisk ? ['priority-high'] : [])],
               };
               try {
                 await github.rest.issues.create({ ...payload, assignees: [owner] });
@@ -295,7 +344,7 @@ jobs:
               '<!-- upstream-awaiting:end -->',
               '',
               `> 已剔除 ${upstreamSkipped} 条已关闭、我们已是最新回复或暂无他人回复的条目；初筛仅保留 open 且他人最新回复晚于我们最新回复的 Issue / PR，只列编号和完整原标题，不在归集里展示英文原文。`,
-              '> 每日 20:05 本地维护任务会在此区块用中文写明“需要你做什么”，并剔除仅通知、已解决、无需回复项；自动初筛不自动向上游回复或提 PR。',
+              '> 每日 20:47 本地维护任务会在此区块用中文写明“需要你做什么”，并剔除仅通知、已解决、无需回复项；自动初筛不自动向上游回复或提 PR。',
               '',
               '> 本 Issue 由 `CN Daily Maintenance` 自动更新，仅做归集，不自动修改代码。',
             ].join('\n');

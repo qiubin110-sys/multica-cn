@@ -2,8 +2,8 @@ name: CN Weekly Maintenance
 
 on:
   schedule:
-    # 每周六 11:37 UTC = 19:37 Asia/Shanghai（贴合官方工作日发布节奏，CN 周末维护）
-    - cron: "37 11 * * 6"
+    # 每周六 12:27 UTC = 20:27 Asia/Shanghai（统一在 20:00 后处理；CN 周末集中同步）
+    - cron: "27 12 * * 6"
   workflow_dispatch:
 
 permissions:
@@ -119,6 +119,7 @@ jobs:
               issueLines,
               '',
               '## 本周处理清单',
+              '- [ ] 优先评估带 `priority-high` 标签的上游同步 Issue；普通更新按周六批次处理',
               '- [ ] 将上游 main 同步到 `upstream-sync` 并解决冲突',
               '- [ ] 运行 CN CI；必要时本地构建并实测关键路径',
               '- [ ] 验证通过后合入 `multica-cn`',
