@@ -13,6 +13,8 @@ Multica 把团队已经在用的 Antigravity、Claude Code、Codex 等 Coding Ag
 像给同事派活一样指派任务、在后台定时跑巡检与分诊、全队一起验收每一次改动——支持跑在自有机器或云端。
 源码可用、支持自部署，不绑定任何模型厂商。
 
+> **Multica CN 中文分支**：这是基于 [multica-ai/multica](https://github.com/multica-ai/multica) 的非官方中国本地化分支，更适合中国大陆用户在本机或私有环境使用。提供中文界面与中文文档，已接入豆包工作、WorkBuddy、DeepSeek Harness 等国内运行时，统一用量/积分面板，按活跃智能体门控探活，并支持平台原生语音输入和本机 VPN 代理设置。详情见 [MULTICA_CN.md](MULTICA_CN.md)。
+
 [![CI](https://github.com/multica-ai/multica/actions/workflows/ci.yml/badge.svg)](https://github.com/multica-ai/multica/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/multica-ai/multica?style=flat)](https://github.com/multica-ai/multica/releases)
 [![GitHub stars](https://img.shields.io/github/stars/multica-ai/multica?style=flat)](https://github.com/multica-ai/multica/stargazers)
@@ -36,8 +38,6 @@ Multica 把团队已经在用的 Antigravity、Claude Code、Codex 等 Coding Ag
 [官网](https://multica.ai) · [文档](https://multica.ai/docs/zh) · [快速开始](https://multica.ai/docs/zh/cloud-quickstart) · [下载](https://multica.ai/download) · [愿景](VISION.zh.md) · [自托管](https://multica.ai/docs/zh/self-host-quickstart) · [Discord](https://discord.gg/W8gYBn226t) · [X](https://x.com/MulticaAI)
 
 **[English](README.md) | 简体中文 | [日本語](README.ja.md) | [Português (Brasil)](README.pt-BR.md)**
-
-> **Multica CN 分支**：这是基于 [multica-ai/multica](https://github.com/multica-ai/multica) 的非官方中国本地化分支，更适合中国大陆用户在本机或私有环境使用。已接入豆包工作、WorkBuddy 等国内运行时，统一用量/积分面板，按活跃智能体门控探活，并支持平台原生语音输入和本机 VPN 代理设置。详情见 [MULTICA_CN.md](MULTICA_CN.md)。
 
 </div>
 

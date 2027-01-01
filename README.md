@@ -14,6 +14,8 @@ uses to one shared board. Assign issues, run recurring checks in the background,
 diff together — on your own machines or in the cloud. Source-available, self-hostable, no vendor
 lock-in.
 
+> **Multica CN 中文版**：这是基于 [multica-ai/multica](https://github.com/multica-ai/multica) 的非官方中国本地化 fork，提供中文界面与中文文档，接入豆包工作、WorkBuddy、DeepSeek Harness 等运行时，统一积分与用量面板，支持活跃智能体探活与本机 VPN 代理设置。详见 [中文说明](README.zh.md) 与 [MULTICA_CN.md](MULTICA_CN.md)。
+
 [![CI](https://github.com/multica-ai/multica/actions/workflows/ci.yml/badge.svg)](https://github.com/multica-ai/multica/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/multica-ai/multica?style=flat)](https://github.com/multica-ai/multica/releases)
 [![GitHub stars](https://img.shields.io/github/stars/multica-ai/multica?style=flat)](https://github.com/multica-ai/multica/stargazers)
