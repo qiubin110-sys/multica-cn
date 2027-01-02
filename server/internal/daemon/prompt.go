@@ -264,6 +264,7 @@ type promptOpts struct {
 	worktreeCommitsAllLeftovers bool
 	priorContext                *sessionContextSnapshot
 	gitHubCLIAuthMode           execenv.GitHubCLIAuthMode
+	minimalBrief                bool
 }
 
 // PromptOption tunes per-turn prompt copy with run-scoped context.
@@ -540,6 +541,9 @@ func BuildPrompt(task Task, provider string, options ...PromptOption) string {
 	for _, apply := range options {
 		apply(&opts)
 	}
+	if minimalPromptApplies(task, opts) {
+		return buildMinimalIssuePrompt(task, opts)
+	}
 	body := buildPromptBodyWithOptions(task, provider, opts)
 	if isFreshOpeningGuidanceEligible(task, opts) {
 		if len(task.Repos) > 0 {
@@ -585,10 +589,6 @@ func isFreshOpeningGuidanceEligible(task Task, opts promptOpts) bool {
 		return true
 	}
 	return task.IssueID != "" && task.DocID == "" && task.AutopilotRunID == "" && task.QuickCreatePrompt == ""
-}
-
-func buildPromptBody(task Task, provider string) string {
-	return buildPromptBodyWithOptions(task, provider, promptOpts{})
 }
 
 func buildPromptBodyWithOptions(task Task, provider string, opts promptOpts) string {

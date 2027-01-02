@@ -1239,7 +1239,7 @@ func TestBuildPromptAutopilotRunOnly(t *testing.T) {
 	// Every run-scoped autopilot value must appear HERE, and only here. The
 	// runtime brief used to render the same set, which both broke its own
 	// no-per-run-values contract and left two hand-maintained copies to drift
-	// (MUL-6984); execenv.TestAutopilotBriefByteIdenticalAcrossRunScopedFields
+	// (MUL-6984); execenv.TestBriefByteIdenticalAcrossRuns
 	// pins the brief's side of that split. The payload is rendered whole:
 	// ingress already caps a webhook body at 256 KiB, and truncating at the
 	// only rendering would drop input no CLI can fetch back.
@@ -3468,6 +3468,30 @@ func TestExecuteAndDrain_ContextCancelled_FlushesPendingTranscript(t *testing.T)
 	got := rec.snapshot()
 	if len(got) != 1 || got[0].Type != "text" || got[0].Content != "pending tail" {
 		t.Fatalf("expected the pending tail flushed before the cancelled return, got %+v", got)
+	}
+}
+
+// A runtime notice is a row of its own type, so it never reads as something
+// the agent said.
+func TestExecuteAndDrain_NoticeIsNotAgentOutput(t *testing.T) {
+	t.Parallel()
+
+	d, rec := newTranscriptRecorder(t)
+	msgCh := make(chan agent.Message, 2)
+	resCh := make(chan agent.Result, 1)
+	msgCh <- agent.Message{Type: agent.MessageNotice, Content: "Warning: MCP server docs failed to start."}
+	msgCh <- agent.Message{Type: agent.MessageText, Content: "On it."}
+	close(msgCh)
+	resCh <- agent.Result{Status: "completed"}
+
+	b := sessionBackend{session: &agent.Session{Messages: msgCh, Result: resCh}}
+	if _, _, err := d.executeAndDrain(t.Context(), b, "p", agent.ExecOptions{}, slog.Default(), "task-notice", "", new(atomic.Int32)); err != nil {
+		t.Fatal(err)
+	}
+	got := rec.snapshot()
+	if len(got) != 2 || got[0].Type != "notice" || !strings.HasPrefix(got[0].Content, "Warning: MCP server docs") ||
+		got[1].Type != "text" || got[1].Content != "On it." {
+		t.Fatalf("transcript = %+v", got)
 	}
 }
 

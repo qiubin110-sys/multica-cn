@@ -267,6 +267,9 @@ const (
 	// RuntimeLookupSourceHeartbeatHTTP is the POST /api/daemon/heartbeat
 	// fallback used when the WebSocket ack does not arrive.
 	RuntimeLookupSourceHeartbeatHTTP = "heartbeat_http"
+	// RuntimeLookupSourceHeartbeatQoder is the in-process heartbeat of the
+	// server's managed Qoder Cloud bridges.
+	RuntimeLookupSourceHeartbeatQoder = "heartbeat_qoder"
 	// RuntimeLookupSourceDaemonAPI covers daemon-authenticated endpoints other
 	// than the heartbeat: WS upgrade, result reports, deregister, task calls.
 	RuntimeLookupSourceDaemonAPI = "daemon_api"
@@ -322,6 +325,7 @@ func AllRuntimeLookupSources() []string {
 	return []string{
 		RuntimeLookupSourceHeartbeatWS,
 		RuntimeLookupSourceHeartbeatHTTP,
+		RuntimeLookupSourceHeartbeatQoder,
 		RuntimeLookupSourceDaemonAPI,
 		RuntimeLookupSourceRuntimeModelPoll,
 		RuntimeLookupSourceRuntimeLocalSkillPoll,

@@ -234,62 +234,75 @@ export function ActivityHeatmap({
   return (
     <div className="space-y-4">
       <div className="flex flex-col items-center gap-2">
-        <div className="flex w-full justify-center">
+        {/* `max-w-full` is what makes this scroll: as a centred flex item it
+            would otherwise size to the grid and spill out of a narrow card.
+            The reversed row starts the scroll at the newest week. */}
+        <div className="flex max-w-full flex-row-reverse overflow-x-auto">
           <svg
             width={svgWidth}
             height={svgHeight}
-            viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-            className="block h-auto w-full max-w-[542px]"
+            className="block shrink-0"
           >
-              {monthLabels.map((m) => (
+            {monthLabels.map((m) => {
+              // A label can be wider than its column (French "sept.", Russian
+              // "февр."). In the last column it would run past the SVG edge,
+              // so it ends at the last cell instead of starting there.
+              const isLastWeek = m.week === HEATMAP_WEEKS - 1;
+              return (
                 <text
                   key={`${m.label}-${m.week}`}
-                  x={labelWidth + m.week * (CELL_SIZE + CELL_GAP)}
+                  x={
+                    isLastWeek
+                      ? svgWidth - CELL_GAP
+                      : labelWidth + m.week * (CELL_SIZE + CELL_GAP)
+                  }
                   y={10}
+                  textAnchor={isLastWeek ? "end" : undefined}
                   className="fill-muted-foreground"
                   fontSize={9}
                 >
                   {m.label}
                 </text>
-              ))}
-              {weekdayLabels.map((label, i) =>
-                LABELED_WEEKDAY_INDICES.has(i) ? (
-                  <text
-                    key={i}
-                    x={labelWidth - 6}
-                    y={14 + i * (CELL_SIZE + CELL_GAP) + CELL_SIZE - 1}
-                    textAnchor="end"
-                    className="fill-muted-foreground"
-                    fontSize={9}
-                  >
-                    {label}
-                  </text>
-                ) : null,
-              )}
-              {cells.map((c) => (
-                <rect
-                  key={c.date}
-                  x={labelWidth + c.week * (CELL_SIZE + CELL_GAP)}
-                  y={14 + c.dayOfWeek * (CELL_SIZE + CELL_GAP)}
-                  width={CELL_SIZE}
-                  height={CELL_SIZE}
-                  rx={3}
-                  fill={getHeatmapColor(c.level)}
-                  className="transition-colors"
+              );
+            })}
+            {weekdayLabels.map((label, i) =>
+              LABELED_WEEKDAY_INDICES.has(i) ? (
+                <text
+                  key={i}
+                  x={labelWidth - 6}
+                  y={14 + i * (CELL_SIZE + CELL_GAP) + CELL_SIZE - 1}
+                  textAnchor="end"
+                  className="fill-muted-foreground"
+                  fontSize={9}
                 >
-                  {/* The tooltip date stays ISO on purpose: it is the exact
-                      day key behind the cell, and readers compare it against
-                      the API / CLI usage rows, which are ISO too. Only the
-                      prose around it is translated. */}
-                  <title>
-                    {c.date}:{" "}
-                    {c.cost > 0
-                      ? (formatValue ? formatValue(c.cost) : `${currency}${c.cost.toFixed(2)}`)
-                      : t(($) => $.charts.heatmap_no_activity)}
-                  </title>
-                </rect>
-              ))}
-            </svg>
+                  {label}
+                </text>
+              ) : null,
+            )}
+            {cells.map((c) => (
+              <rect
+                key={c.date}
+                x={labelWidth + c.week * (CELL_SIZE + CELL_GAP)}
+                y={14 + c.dayOfWeek * (CELL_SIZE + CELL_GAP)}
+                width={CELL_SIZE}
+                height={CELL_SIZE}
+                rx={3}
+                fill={getHeatmapColor(c.level)}
+                className="transition-colors"
+              >
+                {/* The tooltip date stays ISO on purpose: it is the exact
+                    day key behind the cell, and readers compare it against
+                    the API / CLI usage rows, which are ISO too. Only the
+                    prose around it is translated. */}
+                <title>
+                  {c.date}:{" "}
+                  {c.cost > 0
+                    ? (formatValue ? formatValue(c.cost) : `${currency}${c.cost.toFixed(2)}`)
+                    : t(($) => $.charts.heatmap_no_activity)}
+                </title>
+              </rect>
+            ))}
+          </svg>
         </div>
         <div className="flex items-center gap-1 text-micro text-muted-foreground">
           <span>{t(($) => $.charts.heatmap_less)}</span>

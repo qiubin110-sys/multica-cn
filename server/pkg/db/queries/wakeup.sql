@@ -2,38 +2,48 @@
 INSERT INTO issue_wakeup(id,workspace_id,issue_id,agent_id,created_by,source_task_id,parent_comment_id,instruction,kind,mode,event_types,filter_agent_id,filter_task_id,filter_actor_type,filter_actor_id,interval_seconds,cron_expression,timezone,next_fire_at,expires_at,expiry_seconds,on_timeout,condition,max_fires)
 VALUES(@id,@workspace_id,@issue_id,@agent_id,@created_by,sqlc.narg(source_task_id),sqlc.narg(parent_comment_id),@instruction,@kind,@mode,@event_types,sqlc.narg(filter_agent_id),sqlc.narg(filter_task_id),sqlc.narg(filter_actor_type),sqlc.narg(filter_actor_id),sqlc.narg(interval_seconds),sqlc.narg(cron_expression),@timezone,sqlc.narg(next_fire_at),sqlc.narg(expires_at),sqlc.narg(expiry_seconds),sqlc.narg(on_timeout),sqlc.narg(condition),sqlc.narg(max_fires)) RETURNING *;
 -- name: ListIssueWakeups :many
+-- The last task is looked up by primary key. IS NOT DISTINCT FROM keeps its
+-- issue and agent checks from matching an index: with =, the planner can pick
+-- (agent_id, issue_id) and read every task the agent ran on the issue. Both
+-- wakeup columns are NOT NULL, so the rows are the same.
+-- Agents and members are looked up by id for the same reason: with = on
+-- workspace_id, or ANY on the joined agent's id, a generic plan can read every
+-- agent and member of the workspace for each wakeup. agent_ids still hides the
+-- agents the caller cannot see; it is checked on the column the agent is joined
+-- by, since ANY in an index lookup also sorts the whole list every time.
 SELECT w.id,w.workspace_id,w.issue_id,w.agent_id,w.created_by,w.source_task_id,w.parent_comment_id,w.instruction,
  w.kind,w.mode,w.event_types,w.filter_actor_type,
  (CASE WHEN actor_agent.id IS NOT NULL OR actor_member.user_id IS NOT NULL THEN w.filter_actor_id END)::uuid AS filter_actor_id,
  COALESCE(actor_agent.name,actor_user.name,'')::text AS filter_actor_name,
  (CASE WHEN source.id IS NOT NULL THEN w.filter_agent_id END)::uuid AS filter_agent_id,
- (CASE WHEN EXISTS(SELECT 1 FROM agent_task_queue ft JOIN agent fa ON fa.id=ft.agent_id AND fa.workspace_id=w.workspace_id
-  WHERE ft.id=w.filter_task_id AND ft.issue_id=w.issue_id AND fa.id=ANY(@agent_ids::uuid[])) THEN w.filter_task_id END)::uuid AS filter_task_id,
+ (CASE WHEN EXISTS(SELECT 1 FROM agent_task_queue ft JOIN agent fa ON fa.id=ft.agent_id AND fa.workspace_id IS NOT DISTINCT FROM w.workspace_id
+  WHERE ft.id=w.filter_task_id AND ft.issue_id=w.issue_id AND ft.agent_id=ANY(@agent_ids::uuid[])) THEN w.filter_task_id END)::uuid AS filter_task_id,
  w.interval_seconds,w.cron_expression,w.timezone,w.next_fire_at,w.enabled,w.disabled_at,w.revision,
  w.last_task_id,w.last_error,w.created_at,w.updated_at,a.name AS agent_name,source.name AS filter_agent_name,t.status AS last_task_status,
  w.expires_at,w.expiry_seconds,w.on_timeout,w.timed_out_at,
  w.condition,w.max_fires,w.fire_count,w.paused_reason,
  (w.source_task_id IS NOT NULL)::bool AS created_by_agent,creator.name AS created_by_name,
  (CASE WHEN creator_agent.id IS NOT NULL THEN creator_agent.id END)::uuid AS source_agent_id,creator_agent.name AS source_agent_name
-FROM issue_wakeup w JOIN agent a ON a.id=w.agent_id AND a.workspace_id=w.workspace_id
+FROM issue_wakeup w JOIN agent a ON a.id=w.agent_id AND a.workspace_id IS NOT DISTINCT FROM w.workspace_id
 LEFT JOIN "user" creator ON creator.id=w.created_by
 LEFT JOIN agent_task_queue creator_task ON creator_task.id=w.source_task_id
-LEFT JOIN agent creator_agent ON creator_agent.id=creator_task.agent_id AND creator_agent.workspace_id=w.workspace_id AND creator_agent.id=ANY(@agent_ids::uuid[])
-LEFT JOIN agent actor_agent ON w.filter_actor_type='agent' AND actor_agent.id=w.filter_actor_id AND actor_agent.workspace_id=w.workspace_id AND actor_agent.id=ANY(@agent_ids::uuid[])
-LEFT JOIN member actor_member ON w.filter_actor_type='member' AND actor_member.user_id=w.filter_actor_id AND actor_member.workspace_id=w.workspace_id
+LEFT JOIN agent creator_agent ON creator_agent.id=creator_task.agent_id AND creator_agent.workspace_id IS NOT DISTINCT FROM w.workspace_id AND creator_task.agent_id=ANY(@agent_ids::uuid[])
+LEFT JOIN agent actor_agent ON w.filter_actor_type='agent' AND actor_agent.id=w.filter_actor_id AND actor_agent.workspace_id IS NOT DISTINCT FROM w.workspace_id AND w.filter_actor_id=ANY(@agent_ids::uuid[])
+LEFT JOIN member actor_member ON w.filter_actor_type='member' AND actor_member.user_id=w.filter_actor_id AND actor_member.workspace_id IS NOT DISTINCT FROM w.workspace_id
 LEFT JOIN "user" actor_user ON actor_user.id=actor_member.user_id
-LEFT JOIN agent source ON source.id=w.filter_agent_id AND source.workspace_id=w.workspace_id AND source.id=ANY(@agent_ids::uuid[])
-LEFT JOIN agent_task_queue t ON t.id=w.last_task_id AND t.issue_id=w.issue_id AND t.agent_id=w.agent_id
+LEFT JOIN agent source ON source.id=w.filter_agent_id AND source.workspace_id IS NOT DISTINCT FROM w.workspace_id AND w.filter_agent_id=ANY(@agent_ids::uuid[])
+LEFT JOIN agent_task_queue t ON t.id=w.last_task_id AND t.issue_id IS NOT DISTINCT FROM w.issue_id AND t.agent_id IS NOT DISTINCT FROM w.agent_id
 WHERE w.workspace_id= @workspace_id AND w.issue_id= @issue_id ORDER BY w.created_at,w.id;
 
 -- name: ListWorkspaceWakeupSummaryRows :many
 -- No prompts/history; at most three previews per issue plus exact counts.
+-- Agents and members are looked up by id, as in ListIssueWakeups.
 WITH ranked AS (
  SELECT w.issue_id,w.id,w.agent_id,a.name AS agent_name,w.kind,w.mode,w.event_types,w.filter_actor_type,
  (CASE WHEN actor_agent.id IS NOT NULL OR actor_member.user_id IS NOT NULL THEN w.filter_actor_id END)::uuid AS filter_actor_id,
  COALESCE(actor_agent.name,actor_user.name,'')::text AS filter_actor_name,
-  (CASE WHEN EXISTS(SELECT 1 FROM agent_task_queue ft JOIN agent fa ON fa.id=ft.agent_id AND fa.workspace_id=w.workspace_id
-   WHERE ft.id=w.filter_task_id AND ft.issue_id=w.issue_id AND fa.id=ANY(@agent_ids::uuid[])) THEN w.filter_task_id END)::uuid AS filter_task_id,
+  (CASE WHEN EXISTS(SELECT 1 FROM agent_task_queue ft JOIN agent fa ON fa.id=ft.agent_id AND fa.workspace_id IS NOT DISTINCT FROM w.workspace_id
+   WHERE ft.id=w.filter_task_id AND ft.issue_id=w.issue_id AND ft.agent_id=ANY(@agent_ids::uuid[])) THEN w.filter_task_id END)::uuid AS filter_task_id,
   source.name AS filter_agent_name,w.interval_seconds,w.cron_expression,w.timezone,w.next_fire_at,w.expires_at,w.condition,
   (w.source_task_id IS NOT NULL)::bool AS created_by_agent,w.created_at,
   count(*) OVER(PARTITION BY w.issue_id) AS active_count,
@@ -41,11 +51,11 @@ WITH ranked AS (
   row_number() OVER(PARTITION BY w.issue_id ORDER BY w.next_fire_at NULLS LAST,w.created_at,w.id) AS rank
  FROM issue_wakeup w
  JOIN issue i ON i.id=w.issue_id AND i.workspace_id=w.workspace_id
- JOIN agent a ON a.id=w.agent_id AND a.workspace_id=w.workspace_id
- LEFT JOIN agent actor_agent ON w.filter_actor_type='agent' AND actor_agent.id=w.filter_actor_id AND actor_agent.workspace_id=w.workspace_id AND actor_agent.id=ANY(@agent_ids::uuid[])
-LEFT JOIN member actor_member ON w.filter_actor_type='member' AND actor_member.user_id=w.filter_actor_id AND actor_member.workspace_id=w.workspace_id
+ JOIN agent a ON a.id=w.agent_id AND a.workspace_id IS NOT DISTINCT FROM w.workspace_id
+ LEFT JOIN agent actor_agent ON w.filter_actor_type='agent' AND actor_agent.id=w.filter_actor_id AND actor_agent.workspace_id IS NOT DISTINCT FROM w.workspace_id AND w.filter_actor_id=ANY(@agent_ids::uuid[])
+LEFT JOIN member actor_member ON w.filter_actor_type='member' AND actor_member.user_id=w.filter_actor_id AND actor_member.workspace_id IS NOT DISTINCT FROM w.workspace_id
 LEFT JOIN "user" actor_user ON actor_user.id=actor_member.user_id
-LEFT JOIN agent source ON source.id=w.filter_agent_id AND source.workspace_id=w.workspace_id AND source.id=ANY(@agent_ids::uuid[])
+LEFT JOIN agent source ON source.id=w.filter_agent_id AND source.workspace_id IS NOT DISTINCT FROM w.workspace_id AND w.filter_agent_id=ANY(@agent_ids::uuid[])
  WHERE w.workspace_id= @workspace_id AND w.enabled
   -- MUL-8472: private projects the caller cannot see.
   AND (sqlc.narg('hidden_project_ids')::uuid[] IS NULL OR NOT (COALESCE(i.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.narg('hidden_project_ids')::uuid[])))
@@ -65,6 +75,7 @@ FROM ranked WHERE rank<=3 ORDER BY issue_id,rank;
 -- waiting_until covers all of the issue's active continuation wakeups: the
 -- latest deadline, or null when one of them has none.
 -- Respects hidden_project_ids and redacts private agent/task filters.
+-- Agents and members are looked up by id, as in ListIssueWakeups.
 WITH candidates AS (
     SELECT
         w.issue_id,
@@ -79,8 +90,8 @@ WITH candidates AS (
         COALESCE(actor_agent.name, actor_user.name, '')::text AS filter_actor_name,
         (CASE WHEN EXISTS (
             SELECT 1 FROM agent_task_queue ft
-            JOIN agent fa ON fa.id = ft.agent_id AND fa.workspace_id = w.workspace_id
-            WHERE ft.id = w.filter_task_id AND ft.issue_id = w.issue_id AND fa.id = ANY(@agent_ids::uuid[])
+            JOIN agent fa ON fa.id = ft.agent_id AND fa.workspace_id IS NOT DISTINCT FROM w.workspace_id
+            WHERE ft.id = w.filter_task_id AND ft.issue_id = w.issue_id AND ft.agent_id = ANY(@agent_ids::uuid[])
         ) THEN w.filter_task_id END)::uuid AS filter_task_id,
         source.name AS filter_agent_name,
         w.interval_seconds,
@@ -102,11 +113,11 @@ WITH candidates AS (
     FROM issue_wakeup w
     JOIN workspace ws ON ws.id = w.workspace_id
     JOIN issue i ON i.id = w.issue_id AND i.workspace_id = w.workspace_id
-    JOIN agent a ON a.id = w.agent_id AND a.workspace_id = w.workspace_id
-    LEFT JOIN agent actor_agent ON w.filter_actor_type = 'agent' AND actor_agent.id = w.filter_actor_id AND actor_agent.workspace_id = w.workspace_id AND actor_agent.id = ANY(@agent_ids::uuid[])
-    LEFT JOIN member actor_member ON w.filter_actor_type = 'member' AND actor_member.user_id = w.filter_actor_id AND actor_member.workspace_id = w.workspace_id
+    JOIN agent a ON a.id = w.agent_id AND a.workspace_id IS NOT DISTINCT FROM w.workspace_id
+    LEFT JOIN agent actor_agent ON w.filter_actor_type = 'agent' AND actor_agent.id = w.filter_actor_id AND actor_agent.workspace_id IS NOT DISTINCT FROM w.workspace_id AND w.filter_actor_id = ANY(@agent_ids::uuid[])
+    LEFT JOIN member actor_member ON w.filter_actor_type = 'member' AND actor_member.user_id = w.filter_actor_id AND actor_member.workspace_id IS NOT DISTINCT FROM w.workspace_id
     LEFT JOIN "user" actor_user ON actor_user.id = actor_member.user_id
-    LEFT JOIN agent source ON source.id = w.filter_agent_id AND source.workspace_id = w.workspace_id AND source.id = ANY(@agent_ids::uuid[])
+    LEFT JOIN agent source ON source.id = w.filter_agent_id AND source.workspace_id IS NOT DISTINCT FROM w.workspace_id AND w.filter_agent_id = ANY(@agent_ids::uuid[])
     WHERE w.workspace_id = @workspace_id
       AND w.enabled
       AND w.system_rule IS NULL
@@ -282,7 +293,7 @@ WITH groups AS (
     AND t.started_at IS NULL AND t.status NOT IN ('running','completed','failed','cancelled')))::bool AS reserved,
   EXISTS (SELECT 1 FROM agent_task_queue t WHERE t.context->>'wakeup_id'=w.id::text AND t.status='dispatched')::bool AS own_claimed,
   (w.system_rule IS NULL AND EXISTS (SELECT 1 FROM agent_task_queue t WHERE t.issue_id=w.issue_id AND t.status='queued'
-    AND t.agent_id=w.agent_id AND t.originator_user_id=w.created_by))::bool AS user_waiting,
+    AND t.context->>'two_factor_release' IS NULL AND t.agent_id=w.agent_id AND t.originator_user_id=w.created_by))::bool AS user_waiting,
   min(r.created_at)::timestamptz AS oldest, count(*)::int AS inputs
  FROM issue_wakeup_receipt r JOIN issue_wakeup w ON w.id=r.wakeup_id
  WHERE r.processed_at IS NULL
@@ -482,7 +493,10 @@ ORDER BY w.updated_at DESC LIMIT 200;
 -- A run of the agent on the issue that has not been claimed and runs as this
 -- person. A rule that fires meanwhile keeps its inputs for that run instead
 -- of queuing another.
+-- A run released by two-step verification does only what was released, so a
+-- rule does not wait for it.
 SELECT id FROM agent_task_queue WHERE issue_id= @issue_id AND agent_id= @agent_id AND status='queued'
+ AND (@include_released::bool OR context->>'two_factor_release' IS NULL)
  AND originator_user_id= @originator_user_id::uuid ORDER BY created_at,id LIMIT 1;
 
 -- name: ListWaitingWakeups :many

@@ -32,6 +32,7 @@ import { devToolbarPreferencesPath, installDevToolbarToggle } from "./dev-toolba
 import { handleAppShortcut } from "./keyboard-shortcuts";
 import { installNavigationGestures } from "./navigation-gestures";
 import { installNavigationGuard } from "./navigation-guard";
+import { installFileAccessGuard } from "./file-access-guard";
 import { installWindowForegroundEvents, windowForeground } from "./window-foreground";
 import {
   createWindowChromeOptions,
@@ -163,6 +164,26 @@ function installDownloadSaveDialogHandler(window: BrowserWindow): void {
       defaultPath: join(app.getPath("downloads"), item.getFilename()),
     });
   });
+}
+
+// Guards against registering the file:// request filter more than once on the
+// shared renderer session (same reason as downloadDialogSessions above: the
+// session is shared and createMainWindow() can run again on macOS "activate").
+const fileAccessGuardSessions = new WeakSet<Electron.Session>();
+
+// Deny the renderer any file:// read outside the app's own bundle — the root
+// defense for CVE-2026-161556. See file-access-guard.ts for why this is needed
+// while webSecurity stays off. Installed once per session, before the window
+// loads, so the very first navigation is covered.
+function installRendererFileAccessGuard(window: BrowserWindow): void {
+  const { session } = window.webContents;
+  if (fileAccessGuardSessions.has(session)) return;
+  fileAccessGuardSessions.add(session);
+  // Reading the app's own shipped files is not a vulnerability; reading
+  // anything else on disk (user home, ~/.multica/config.json, the profile's
+  // Local Storage) is. resourcesPath is the superset that holds app.asar plus
+  // unpacked resources.
+  installFileAccessGuard(session, [app.getAppPath(), process.resourcesPath]);
 }
 
 // Bundled icon used for dock/taskbar branding. macOS/Windows production
@@ -469,13 +490,14 @@ function handleDeepLink(url: string): void {
       return;
     }
 
-    // multica://open/{issue,chat,project,doc}?url=…
+    // multica://open/{issue,chat,project,doc,settings}?url=…
     if (
       parsed.hostname === "open" &&
       (parsed.pathname === "/issue" ||
         parsed.pathname === "/chat" ||
         parsed.pathname === "/project" ||
-        parsed.pathname === "/doc")
+        parsed.pathname === "/doc" ||
+        parsed.pathname === "/settings")
     ) {
       // Keep the source instance in the payload. The authenticated renderer
       // validates it against runtime config before opening a workspace tab.
@@ -517,6 +539,7 @@ function loadRenderer(window: BrowserWindow): void {
   // this one site covers both — see navigation-guard.ts for what is and is not
   // in scope (it is origin hardening; in-app routing never reaches it).
   installNavigationGuard(window, rendererURL);
+  installRendererFileAccessGuard(window);
 
   if (is.dev && process.env["ELECTRON_RENDERER_URL"]) {
     void window.loadURL(process.env["ELECTRON_RENDERER_URL"]);
@@ -1520,10 +1543,9 @@ function startPrimaryInstance(): void {
         // Fall back to the tray's latest known active count.
       }
       if (activeCount > 0) {
-        const { response } = await dialog.showMessageBox(
-          stopDaemonConfirmationOptions(getEffectiveLocale(), activeCount),
-        );
-        if (response !== 1) return;
+        const options = stopDaemonConfirmationOptions(getEffectiveLocale(), activeCount);
+        const { response } = await dialog.showMessageBox(options);
+        if (response === options.cancelId) return;
       }
       void daemonController.stop();
     };

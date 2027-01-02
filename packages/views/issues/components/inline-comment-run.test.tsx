@@ -8,7 +8,9 @@ import { chatKeys } from "@multica/core/chat/queries";
 import { TooltipProvider } from "@multica/ui/components/ui/tooltip";
 import type { AgentTask } from "@multica/core/types";
 import type { TaskMessagePayload } from "@multica/core/types/events";
+import { useModalStore } from "@multica/core/modals";
 import { renderWithI18n } from "../../test/i18n";
+import { signInForTest } from "../../test/session";
 import { InlineCommentRun, PlacedInlineCommentRun, REPLY_PENDING_CALL_NOTICE_MS } from "./inline-comment-run";
 import type { CommentRun, DeliveredSteer } from "./comment-runs";
 
@@ -37,6 +39,7 @@ const messages: TaskMessagePayload[] = [
   { task_id: id, issue_id: "issue", seq: 1, type: "text", content: "Checking navigation." },
   { task_id: id, issue_id: "issue", seq: 2, type: "tool_use", tool: "exec_command", input: { command: "pnpm test" } },
 ];
+beforeEach(() => { signInForTest({ userId: "user-1" }); });
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -54,6 +57,19 @@ function setup(initialTask: AgentTask, hasReply = false, presentation: "inline" 
 }
 
 describe("InlineCommentRun", () => {
+  it("offers to verify a held run to the person it waits for, with no log to open yet", () => {
+    const held = { status: "deferred", started_at: null } as const;
+    const { rerender } = setup(task({ ...held, needs_verification_from: "user-1" }));
+    expect(screen.getByText("Waiting for two-step verification")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /full log/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+    expect(useModalStore.getState()).toMatchObject({ modal: "held-runs", data: { taskIds: [id] } });
+
+    rerender(task({ ...held, needs_verification_from: "user-2" }));
+    expect(screen.getByText("Waiting for Reviewer to verify")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Verify" })).not.toBeInTheDocument();
+  });
+
   it("shows a clipped tool name and its summary when the activity step is focused", async () => {
     const tool = "mcp__company-knowledge-base__search_documents_with_filters";
     vi.mocked(api.listTaskMessages).mockResolvedValue([
@@ -122,6 +138,18 @@ describe("InlineCommentRun", () => {
     await waitFor(() => expect(preview).toHaveTextContent("Checking the PR changes."));
     fireEvent.click(preview.closest("summary")!, { detail: 0 });
     expect(await screen.findByTestId("step-body")).toHaveTextContent("Checking the PR changes. Reviewing migration safety.");
+  });
+
+  it("lists a runtime notice as a step but never as what the agent is doing", async () => {
+    vi.mocked(api.listTaskMessages).mockResolvedValue([
+      { task_id: id, issue_id: "issue", seq: 1, type: "text", content: "Checking navigation." },
+      { task_id: id, issue_id: "issue", seq: 2, type: "notice", content: "Warning: MCP server docs failed to start." },
+    ]);
+    setup(task());
+    expect(await screen.findByText("Checking navigation.")).toBeInTheDocument();
+    expect(screen.queryByText(/MCP server docs/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /View activity/ }));
+    expect((await screen.findByText(/MCP server docs/)).closest("summary")).not.toBeNull();
   });
 
   it("says a tool call's details are hidden instead of opening empty bodies", async () => {
@@ -488,6 +516,75 @@ describe("InlineCommentRun", () => {
       error: "Invalid API key · Please run /login", completed_at: "2026-09-07T00:00:06Z" }));
     expect(screen.getByText("Provider authentication or access failed")).toBeInTheDocument();
     expect(screen.getByText("Invalid API key · Please run /login")).toBeInTheDocument();
+  });
+
+  it("shows redacted failure details without hover and omits redundant errors", () => {
+    const { rerender } = setup(task({
+      status: "failed", failure_reason: "agent_error.unknown",
+      error: "Request failed for sk-ant-api03-abcdef1234567890abcdef",
+    }));
+    const detail = screen.getByText(/Request failed for/);
+    expect(detail).toBeVisible();
+    expect(detail).not.toHaveTextContent("abcdef1234567890abcdef");
+
+    rerender(task({ status: "failed", failure_reason: "agent_error.process_failure", error: "Unexpected EOF" }));
+    expect(screen.getByText("Unexpected EOF")).toBeVisible();
+
+    rerender(task({ status: "failed", error: "Failed" }));
+    expect(screen.getAllByText("Failed")).toHaveLength(1);
+  });
+
+  it.each([
+    "agent_error", "agent_error.unknown", "agent_error.process_failure",
+    "environment_prepare_failed", "local_directory_error", "invalid_task_identity",
+    "future_failure", undefined,
+  ])("shows context inline without a reply for %s", (reason) => {
+    setup(task({ status: "failed", failure_reason: reason, error: "Could not open the input." }));
+    expect(screen.getByText("Could not open the input.")).toBeVisible();
+  });
+
+  it("shows generic details in activity after a normal reply and inline for a failure notice", () => {
+    vi.mocked(api.listTaskMessages).mockResolvedValue([]);
+    const client = new QueryClient();
+    const failed = task({ status: "failed", failure_reason: "agent_error.process_failure", error: "Process exited with code 2" });
+    const view = (replacesFailureNotice: boolean) => <QueryClientProvider client={client}>
+      <InlineCommentRun run={{ task: failed, commentId: "comment", hasReply: true }} replacesFailureNotice={replacesFailureNotice} />
+    </QueryClientProvider>;
+    const { rerender } = renderWithI18n(view(false));
+    expect(screen.queryByText("Process exited with code 2")).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: /View activity/ });
+    fireEvent.click(button);
+    expect(screen.getByText("Process exited with code 2")).toBeVisible();
+    fireEvent.click(button);
+    rerender(view(true));
+    expect(screen.getByText("Process exited with code 2")).toBeVisible();
+  });
+
+  it("keeps a localized daemon restart on one line and exposes redacted details in View activity", async () => {
+    vi.mocked(api.listTaskMessages).mockResolvedValue([]);
+    const failed = task({ status: "failed", failure_reason: "runtime_recovery",
+      error: "Daemon restarted while processing sk-ant-api03-abcdef1234567890abcdef" });
+    renderWithI18n(<QueryClientProvider client={new QueryClient()}>
+      <InlineCommentRun run={{ task: failed, commentId: "comment", hasReply: false }} />
+    </QueryClientProvider>, { locale: "zh-Hans" });
+    expect(screen.getByText("守护进程已重启")).toBeVisible();
+    expect(screen.queryByText(/Daemon restarted/)).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "查看执行过程" });
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    const detail = screen.getByText(/Daemon restarted/);
+    expect(detail).toBeVisible();
+    expect(detail).not.toHaveTextContent("abcdef1234567890abcdef");
+    expect(document.getElementById(button.getAttribute("aria-controls")!)).toContainElement(detail);
+  });
+
+  it.each(["manual", "user_cancelled", "cancelled"])("keeps %s out of inline and expanded diagnostics", async (reason) => {
+    vi.mocked(api.listTaskMessages).mockResolvedValue([]);
+    setup(task({ status: "failed", failure_reason: reason, error: "Stopped at the user's request." }));
+    expect(screen.queryByText("Stopped at the user's request.")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /View activity/ }));
+    await screen.findByText("No activity recorded yet.");
+    expect(screen.queryByText("Stopped at the user's request.")).not.toBeInTheDocument();
   });
 
   it("offers retry beside a reply only when that reply is the run's failure notice", () => {

@@ -202,11 +202,11 @@ export const config = {
   // request time instead of being baked into next.config.js at build time.
   matcher: [
     "/v1/:path*",
-    // Uploads stream through an App Router handler instead of Proxy's body clone.
-    // Local voice transcription stays on this machine and is served by its own
-    // App Router handlers, so it must not be rewritten to the Go API upstream.
+    // Uploads, the first-party PostHog relay, and local voice transcription
+    // run through App Router handlers instead of Proxy's body clone/upstream
+    // API rewrite. Local voice stays on this machine.
     "/api",
-    "/api/((?!upload-file(?:/|$)|local-voice(?:/|$)).*)",
+    "/api/((?!upload-file(?:/|$)|relay(?:/|$)|local-voice(?:/|$)).*)",
     "/auth/:path*",
     "/docs/:path*",
     "/ws",

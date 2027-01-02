@@ -1,6 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import {
+  isChunkLoadError,
+  reloadOnceForStaleChunk,
+} from "@multica/ui/components/common/error-boundary";
 import { captureException } from "@multica/core/analytics";
 import type { SupportedLocale } from "@multica/core/i18n";
 import { resolveEmergencyLocale } from "./emergency-locale";
@@ -20,22 +24,8 @@ import { HTML_LANG } from "@/lib/html-lang";
 // as a ChunkLoadError in this boundary. A single hard reload fetches the new
 // document with the current chunk map, so recover automatically once and keep
 // a cooldown guard to avoid a reload loop if the chunk is genuinely missing.
-const CHUNK_RELOAD_KEY = "multica:chunk-reload-at";
-const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
-const CHUNK_ERROR_PATTERN =
-  /ChunkLoadError|Failed to load chunk|Loading chunk [\w-]+ failed|Loading CSS chunk|Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed/i;
 const CHUNK_URL_PATTERN = /https?:\/\/[^\s)"']+\.(?:js|css)(?:\?[^\s)"']*)?/gi;
 
-export function isChunkLoadError(error: unknown): boolean {
-  if (error && typeof error === "object") {
-    const { name, message } = error as { name?: unknown; message?: unknown };
-    return (
-      (typeof name === "string" && CHUNK_ERROR_PATTERN.test(name)) ||
-      (typeof message === "string" && CHUNK_ERROR_PATTERN.test(message))
-    );
-  }
-  return typeof error === "string" && CHUNK_ERROR_PATTERN.test(error);
-}
 
 const reportedErrors = new WeakSet<object>();
 
@@ -109,26 +99,9 @@ async function recoverFromChunkError(error: unknown) {
   window.location.reload();
 }
 
-function tryReloadOnce(error?: unknown) {
-  try {
-    const lastReload = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) ?? "0");
-    if (
-      Number.isFinite(lastReload) &&
-      lastReload > 0 &&
-      Date.now() - lastReload < CHUNK_RELOAD_COOLDOWN_MS
-    ) {
-      return;
-    }
-    window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
-  } catch {
-    return;
-  }
-  void recoverFromChunkError(error);
-}
 
 export default function GlobalError({
   error,
-  reset,
 }: {
   error: Error & { digest?: string };
   reset: () => void;
@@ -140,7 +113,9 @@ export default function GlobalError({
     captureException(error, { source: "global-error", digest: error.digest });
     reportClientError(error);
     setLocale(resolveEmergencyLocale());
-    if (isChunkLoadError(error)) tryReloadOnce(error);
+    if (isChunkLoadError(error)) {
+      reloadOnceForStaleChunk(error);
+    }
   }, [error]);
 
   return (

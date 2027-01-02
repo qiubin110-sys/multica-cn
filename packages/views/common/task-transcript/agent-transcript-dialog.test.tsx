@@ -545,6 +545,20 @@ describe("AgentTranscriptDialog", () => {
     expect(proseRow?.querySelector(".icon-bot")).not.toBeNull();
   });
 
+  it("reads a runtime notice in place without crediting it to the agent", () => {
+    renderDialog([
+      { seq: 1, type: "notice", content: "Warning: MCP server docs failed to start." },
+      { seq: 2, type: "text", content: "On it." },
+    ]);
+
+    const [notice, prose] = screen.getAllByTestId("rich-content").map((el) => el.closest(".group")!);
+    expect(notice).toHaveTextContent("Warning: MCP server docs failed to start.");
+    expect(notice).toHaveTextContent("Notice");
+    expect(notice!.querySelector(".icon-bot")).toBeNull();
+    expect(prose!.querySelector(".icon-bot")).not.toBeNull();
+    expect(screen.getByRole("menuitemcheckbox", { name: "Notice" })).toBeInTheDocument();
+  });
+
   it("names a tool facet the way its rows do, keeping the prefix in the key", () => {
     renderDialog([{ seq: 1, type: "tool_use", tool: "Bash", input: { command: "ls" } }]);
 
@@ -1406,6 +1420,16 @@ describe("AgentTranscriptDialog — reason vs raw diagnostics", () => {
     // The diagnostic itself is not translated — it is the runner's own output.
     // Keeping it readable is the point; presenting it as the reason is not.
     expect(screen.getByText(rawError)).toBeInTheDocument();
+  });
+
+  it("redacts secrets in Technical details", async () => {
+    const rawError = "Upstream rejected token sk-ant-api03-secret1234567890abcdef";
+    renderDialog(items, {
+      task: { ...baseTask, status: "failed", error: rawError, failure_reason: "agent_error.unknown" },
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Run details" }));
+    expect(screen.getByText("Technical details")).toBeVisible();
+    expect(screen.getByText(/Upstream rejected token/)).not.toHaveTextContent("secret1234567890abcdef");
   });
 
   it("shows no diagnostics section for a run that persisted no error", async () => {

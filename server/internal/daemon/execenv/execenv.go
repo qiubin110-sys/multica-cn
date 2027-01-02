@@ -175,6 +175,7 @@ type TaskContextForEnv struct {
 	AgentID                       string // unique ID of the dispatched agent
 	AgentName                     string
 	AgentInstructions             string // agent identity/persona instructions, injected into CLAUDE.md
+	MinimalBrief                  bool   // issue runs get the minimal brief (runtime_config_minimal.go); set from the agent's runtime_config, off by default
 	AgentSkills                   []SkillContextForEnv
 	DisabledRuntimeSkills         []RuntimeSkillRefForEnv
 	Repos                         []RepoContextForEnv     // workspace repos available for checkout
@@ -207,7 +208,7 @@ type TaskContextForEnv struct {
 	// resumes across the change, and the brief is the prompt-cache prefix
 	// (MUL-5377). The agent-facing verdict is emitted by the per-turn chat
 	// prompt (daemon.buildChatPrompt) instead, and
-	// TestBriefByteIdenticalAcrossRunsForEveryKind is what keeps this field out
+	// TestBriefByteIdenticalAcrossRuns is what keeps this field out
 	// of the brief.
 	ChatChannelDeliversFiles bool
 	// DocsEnabled is whether the server serves Docs, from the claim. Current
