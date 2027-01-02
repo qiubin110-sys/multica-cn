@@ -2,13 +2,28 @@
 
 import { useEffect, useState } from "react";
 import {
-  isChunkLoadError,
+  isChunkLoadError as isSharedChunkLoadError,
   reloadOnceForStaleChunk,
 } from "@multica/ui/components/common/error-boundary";
 import { captureException } from "@multica/core/analytics";
 import type { SupportedLocale } from "@multica/core/i18n";
 import { resolveEmergencyLocale } from "./emergency-locale";
 import { HTML_LANG } from "@/lib/html-lang";
+
+const CHUNK_ERROR_PATTERN =
+  /ChunkLoadError|Failed to load chunk|Loading chunk [\w-]+ failed|Loading CSS chunk|Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed/i;
+
+export function isChunkLoadError(error: unknown): boolean {
+  if (isSharedChunkLoadError(error)) return true;
+  if (error && typeof error === "object") {
+    const { name, message } = error as { name?: unknown; message?: unknown };
+    return (
+      (typeof name === "string" && CHUNK_ERROR_PATTERN.test(name)) ||
+      (typeof message === "string" && CHUNK_ERROR_PATTERN.test(message))
+    );
+  }
+  return typeof error === "string" && CHUNK_ERROR_PATTERN.test(error);
+}
 
 /**
  * Route-level error boundary for the web app. Next.js renders this (replacing
@@ -142,7 +157,7 @@ export default function GlobalError({
                 void recoverFromChunkError(error);
                 return;
               }
-              reset();
+              window.location.reload();
             }}
             // This boundary replaces the root layout, so neither design
             // tokens nor utility classes are available here. Keep this 6px
