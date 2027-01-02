@@ -81,7 +81,7 @@
 本分支使用 GitHub Actions 做自动化辅助维护：
 
 - **每天（20:17 Asia/Shanghai）**：`CN Daily Maintenance` 检查上游是否有新 Release，并把最近 24 小时的 Issue / 评论自动归集到 `[反馈归集] Multica CN 每日待处理`；高优先级安全或破坏性变更会标注 `priority-high`，不会自动合并上游或自动发布。
-- **每周六（20:27 Asia/Shanghai）**：`CN Weekly Maintenance` 创建 `[每周维护] 上游同步与反馈处理` 任务 Issue，列出上游新提交和待处理反馈；合并上游、跑测试和发布仍由维护者确认。
+- **每周六（16:27 Asia/Shanghai）**：`CN Weekly Maintenance` 创建 `[每周维护] 上游同步与反馈处理` 任务 Issue，列出上游新提交和待处理反馈；合并上游、跑测试和发布仍由维护者确认。
 - **每次推送 / PR**：`CN CI` 自动执行后端编译和 CN 相关 Go 测试，以及前端 typecheck、CN 相关单测和 Web 构建。
 
 上游同步基线记录在 `.github/upstream-sync.json`。每次完成上游同步后，请更新其中的 `commit`、`release_tag` 和 `synced_at`。Issue 模板在 `.github/ISSUE_TEMPLATE/`，反馈统一通过 GitHub Issues 收集，请不要在公开 Issue 中粘贴 token、Cookie、账号或密钥。详细的同步、测试、反馈处理和发布流程见 [MAINTAINING_CN.md](MAINTAINING_CN.md)。

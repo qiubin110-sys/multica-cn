@@ -2,8 +2,8 @@ name: CN Weekly Maintenance
 
 on:
   schedule:
-    # 每周六 12:27 UTC = 20:27 Asia/Shanghai（统一在 20:00 后处理；CN 周末集中同步）
-    - cron: "27 12 * * 6"
+    # 每周六 08:27 UTC = 16:27 Asia/Shanghai（提前 4 小时，与 20:47 本地维护留出约 4 小时 20 分钟缓冲）
+    - cron: "27 8 * * 6"
   workflow_dispatch:
 
 permissions:
